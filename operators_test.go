@@ -1,0 +1,485 @@
+package dbsp_test
+
+import (
+	"cmp"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/cvewatcher/go-dbsp"
+)
+
+// The cases of these files keep the identifier that they have in the design
+// document: Z for Z-sets, O for operators, R for recursion, E for edge cases,
+// X for what is refused, V for recovery. Each says where it comes from:
+//   - paper: Budiu et al., DBSP, The VLDB Journal, 2025, or its report
+//   - feldera: tests of the crate dbsp (https://github.com/feldera/feldera), under
+//     the MIT license (https://github.com/feldera/feldera/blob/main/LICENSE)
+//   - l7mp, ddflow-go, pydbsp: tests of these projects, described in our words
+//   - own: ours
+
+// sequence gives changes to an operator of one input, one per step, and checks
+// what comes out of it each time.
+func sequence[T, U comparable](t *testing.T, build func(*dbsp.Stream[T]) *dbsp.Stream[U], steps ...struct {
+	in  dbsp.ZSet[T]
+	out dbsp.ZSet[U]
+}) {
+	t.Helper()
+	c := dbsp.NewCircuit()
+	in := dbsp.NewInput[T](c, "in")
+	out := dbsp.NewOutput(build(in.Stream), "out")
+	mustBuild(t, c)
+	for i, s := range steps {
+		must(t, in.AddAll(s.in))
+		mustStep(t, c)
+		if got := out.Change(); !got.Equal(s.out) {
+			t.Fatalf("step %d: got %v, want %v", i+1, got, s.out)
+		}
+	}
+}
+
+type step[T, U comparable] = struct {
+	in  dbsp.ZSet[T]
+	out dbsp.ZSet[U]
+}
+
+func TestZ1Sum(t *testing.T) { // paper
+	r := dbsp.ZSet[string]{"joe": 1, "mary": 2, "anne": -1}
+	twice := dbsp.ZSet[string]{}
+	must(t, twice.AddAll(r))
+	must(t, twice.AddAll(r))
+	want(t, twice, dbsp.ZSet[string]{"joe": 2, "mary": 4, "anne": -2})
+	sequence(t, dbsp.Distinct[string], step[string, string]{r, set("joe", "mary")})
+}
+
+func TestZ2Opposite(t *testing.T) { // ddflow-go, l7mp
+	r := dbsp.ZSet[string]{"joe": 1, "mary": 2, "anne": -1}
+	must(t, r.AddAll(opposite(r)))
+	if len(r) != 0 {
+		t.Fatalf("records of weight 0 are kept: %v", r)
+	}
+}
+
+func TestZ3AddZero(t *testing.T) { // l7mp
+	z := dbsp.ZSet[string]{}
+	must(t, z.Add("x", 0))
+	if len(z) != 0 {
+		t.Fatalf("got %v", z)
+	}
+}
+
+func TestZ4AddTwice(t *testing.T) { // l7mp
+	z := dbsp.ZSet[string]{}
+	must(t, z.Add("x", 1))
+	must(t, z.Add("x", 2))
+	want(t, z, dbsp.ZSet[string]{"x": 3})
+}
+
+func TestZ5NoAlias(t *testing.T) { // l7mp
+	r, s := set("a"), set("b")
+	z := dbsp.ZSet[string]{}
+	must(t, z.AddAll(r))
+	must(t, z.AddAll(s))
+	must(t, z.Add("a", 5))
+	n := opposite(r)
+	must(t, n.Add("a", 5))
+	want(t, r, set("a"))
+	want(t, s, set("b"))
+}
+
+func TestZSetEqual(t *testing.T) { // own
+	for _, x := range []struct {
+		a, b  dbsp.ZSet[string]
+		equal bool
+	}{
+		{nil, dbsp.ZSet[string]{}, true},
+		{dbsp.ZSet[string]{"x": 0}, nil, true}, // written by hand
+		{set("x"), nil, false},
+		{nil, set("x"), false},
+		{set("x"), set("x", "x"), false},
+		{set("x"), set("y"), false},
+	} {
+		if x.a.Equal(x.b) != x.equal {
+			t.Errorf("%v and %v: want %t", x.a, x.b, x.equal)
+		}
+	}
+}
+
+func TestZSetSorted(t *testing.T) { // own
+	var names []string
+	for r, w := range (dbsp.ZSet[string]{"b": 1, "c": 1, "a": 2}).Sorted(cmp.Compare[string]) {
+		if names = append(names, r); w == 1 {
+			break
+		}
+	}
+	if !slices.Equal(names, []string{"a", "b"}) {
+		t.Fatalf("got %v", names)
+	}
+}
+
+type row struct {
+	Key   int
+	Value string
+}
+
+func rowKey(r row) int { return r.Key }
+
+func TestO1MapAdds(t *testing.T) { // paper
+	letter := func(s *dbsp.Stream[row]) *dbsp.Stream[string] {
+		return dbsp.Map(s, func(r row) string { return r.Value })
+	}
+	sequence(t, letter, step[row, string]{dbsp.ZSet[row]{{1, "a"}: 1, {2, "a"}: 2}, dbsp.ZSet[string]{"a": 3}})
+}
+
+func TestO2MapCancels(t *testing.T) { // own
+	letter := func(s *dbsp.Stream[row]) *dbsp.Stream[string] {
+		return dbsp.Map(s, func(r row) string { return r.Value })
+	}
+	sequence(t, letter, step[row, string]{dbsp.ZSet[row]{{1, "a"}: 1, {2, "a"}: -1}, nil})
+}
+
+type joined struct {
+	key         int
+	left, right string
+}
+
+func joinRows(a, b *dbsp.Stream[row]) *dbsp.Stream[joined] {
+	return dbsp.Join(a, b, rowKey, rowKey, func(x, y row) joined { return joined{x.Key, x.Value, y.Value} })
+}
+
+func TestO3JoinMultiplies(t *testing.T) { // paper
+	for _, x := range [][3]int64{{2, 3, 6}, {-1, -1, 1}} {
+		c := dbsp.NewCircuit()
+		a, b := dbsp.NewInput[row](c, "a"), dbsp.NewInput[row](c, "b")
+		out := dbsp.NewOutput(joinRows(a.Stream, b.Stream), "out")
+		mustBuild(t, c)
+		must(t, a.Add(row{1, "a"}, x[0]))
+		must(t, b.Add(row{1, "b"}, x[1]))
+		mustStep(t, c)
+		want(t, out.Change(), dbsp.ZSet[joined]{{1, "a", "b"}: x[2]})
+	}
+}
+
+func TestO4JoinBothSidesAtOnce(t *testing.T) { // paper, own
+	c := dbsp.NewCircuit()
+	a, b := dbsp.NewInput[row](c, "a"), dbsp.NewInput[row](c, "b")
+	out := dbsp.NewOutput(joinRows(a.Stream, b.Stream), "out")
+	mustBuild(t, c)
+	must(t, a.Add(row{1, "a"}, 1))
+	must(t, b.Add(row{1, "b"}, 1))
+	mustStep(t, c)
+	want(t, out.Change(), set(joined{1, "a", "b"}))
+}
+
+func TestO5JoinWithItself(t *testing.T) { // own
+	self := func(s *dbsp.Stream[row]) *dbsp.Stream[joined] { return joinRows(s, s) }
+	sequence(t, self,
+		step[row, joined]{set(row{1, "r"}), set(joined{1, "r", "r"})},
+		step[row, joined]{set(row{1, "s"}), set(joined{1, "r", "s"}, joined{1, "s", "r"}, joined{1, "s", "s"})},
+	)
+}
+
+func TestO6AntiJoin(t *testing.T) { // feldera, own
+	c := dbsp.NewCircuit()
+	left, right := dbsp.NewInput[row](c, "left"), dbsp.NewInput[int](c, "right")
+	out := dbsp.NewOutput(dbsp.AntiJoin(left.Stream, right.Stream, rowKey, func(k int) int { return k }), "out")
+	mustBuild(t, c)
+	must(t, left.AddAll(set(row{1, "a"}, row{2, "b"})))
+	mustStep(t, c)
+	want(t, out.Change(), set(row{1, "a"}, row{2, "b"}))
+	for _, x := range []struct {
+		weight int64
+		change dbsp.ZSet[row]
+	}{
+		{2, dbsp.ZSet[row]{{1, "a"}: -1}},
+		{-1, nil},
+		{-1, set(row{1, "a"})},
+	} {
+		must(t, right.Add(1, x.weight))
+		mustStep(t, c)
+		want(t, out.Change(), x.change)
+	}
+}
+
+func TestO7Distinct(t *testing.T) { // feldera
+	sequence(t, dbsp.Distinct[int],
+		step[int, int]{dbsp.ZSet[int]{1: 2, 2: -2, 3: 1, 4: -1, 5: 1, 6: 2}, dbsp.ZSet[int]{1: 1, 3: 1, 5: 1, 6: 1}},
+		step[int, int]{dbsp.ZSet[int]{1: 3, 2: 1, 3: -1, 4: 3, 5: -2}, dbsp.ZSet[int]{3: -1, 4: 1, 5: -1}},
+		step[int, int]{dbsp.ZSet[int]{1: -4, 2: 1, 3: -1, 4: -3, 5: 4}, dbsp.ZSet[int]{4: -1, 5: 1}},
+	)
+}
+
+// numbers makes a stream of the paper: a number per step is the weight of the
+// only record.
+func numbers(t *testing.T, build func(*dbsp.Stream[struct{}]) *dbsp.Stream[struct{}], in, out []int64) {
+	t.Helper()
+	var steps []step[struct{}, struct{}]
+	for i := range in {
+		steps = append(steps, step[struct{}, struct{}]{dbsp.ZSet[struct{}]{{}: in[i]}, dbsp.ZSet[struct{}]{{}: out[i]}})
+	}
+	sequence(t, build, steps...)
+}
+
+func TestO8Delay(t *testing.T) { // paper
+	numbers(t, dbsp.Delay[struct{}], []int64{0, 1, 2, 3}, []int64{0, 0, 1, 2})
+}
+
+func TestO9DifferentiateIntegrate(t *testing.T) { // paper
+	numbers(t, dbsp.Differentiate[struct{}], []int64{0, 1, 2, 1}, []int64{0, 1, 1, -1})
+	numbers(t, dbsp.Integrate[struct{}], []int64{0, 1, 2, 3}, []int64{0, 1, 3, 6})
+	type stream = dbsp.Stream[struct{}]
+	numbers(t, func(s *stream) *stream { return dbsp.Differentiate(dbsp.Integrate(s)) }, []int64{0, 1, 2, 1}, []int64{0, 1, 2, 1})
+	numbers(t, func(s *stream) *stream { return dbsp.Integrate(dbsp.Differentiate(s)) }, []int64{0, 1, 2, 1}, []int64{0, 1, 2, 1})
+}
+
+func TestO10Count(t *testing.T) { // paper
+	type count = dbsp.Group[int, int64]
+	counts := func(s *dbsp.Stream[row]) *dbsp.Stream[count] { return dbsp.Reduce(s, rowKey, dbsp.Count[row]) }
+	sequence(t, counts,
+		step[row, count]{set(row{1, "a"}, row{1, "b"}), set(count{1, 2})},
+		step[row, count]{set(row{1, "c"}), dbsp.ZSet[count]{{1, 2}: -1, {1, 3}: 1}},
+		step[row, count]{dbsp.ZSet[row]{{1, "a"}: 1, {1, "b"}: -1}, nil}, // the same count
+	)
+}
+
+func TestO11SumOfZero(t *testing.T) { // ddflow-go, own
+	type total = dbsp.Group[string, int64]
+	totals := func(s *dbsp.Stream[int64]) *dbsp.Stream[total] {
+		return dbsp.Reduce(s, func(int64) string { return "k" }, dbsp.Sum(func(v int64) int64 { return v }))
+	}
+	sequence(t, totals,
+		step[int64, total]{set[int64](5, -5), set(total{"k", 0})},
+		step[int64, total]{opposite(set[int64](5, -5)), dbsp.ZSet[total]{{"k", 0}: -1}},
+	)
+}
+
+func TestO12Least(t *testing.T) { // feldera
+	type least = dbsp.Group[string, int]
+	all := func(int) string { return "k" }
+	sequence(t, func(s *dbsp.Stream[int]) *dbsp.Stream[least] {
+		return dbsp.Reduce(s, all, dbsp.Least(cmp.Compare[int]))
+	},
+		step[int, least]{set(3, 7), set(least{"k", 3})},
+		step[int, least]{dbsp.ZSet[int]{3: -1}, dbsp.ZSet[least]{{"k", 3}: -1, {"k", 7}: 1}},
+		step[int, least]{dbsp.ZSet[int]{1: -1}, nil}, // no weight above 0: not a candidate
+		step[int, least]{dbsp.ZSet[int]{7: -1}, dbsp.ZSet[least]{{"k", 7}: -1}},
+	)
+	sequence(t, func(s *dbsp.Stream[int]) *dbsp.Stream[least] {
+		return dbsp.Reduce(s, all, dbsp.Greatest(cmp.Compare[int]))
+	},
+		step[int, least]{set(3, 7), set(least{"k", 7})},
+	)
+}
+
+func TestO13SharedStream(t *testing.T) { // own
+	c := dbsp.NewCircuit()
+	in := dbsp.NewInput[string](c, "in")
+	upper := dbsp.NewOutput(dbsp.Map(in.Stream, strings.ToUpper), "upper")
+	opposite := dbsp.NewOutput(dbsp.Negate(in.Stream), "opposite")
+	same := dbsp.NewOutput(in.Stream, "same")
+	again := dbsp.NewOutput(in.Stream, "again")
+	mustBuild(t, c)
+	must(t, in.Add("a", 2))
+	mustStep(t, c)
+	must(t, same.Change().Add("a", 40)) // it belongs to the caller
+	want(t, upper.Change(), dbsp.ZSet[string]{"A": 2})
+	want(t, opposite.Change(), dbsp.ZSet[string]{"a": -2})
+	want(t, again.Change(), dbsp.ZSet[string]{"a": 2})
+}
+
+func TestO14PlusItself(t *testing.T) { // own
+	double := func(s *dbsp.Stream[string]) *dbsp.Stream[string] { return dbsp.Plus(s, s) }
+	sequence(t, double, step[string, string]{dbsp.ZSet[string]{"a": 1, "b": -3}, dbsp.ZSet[string]{"a": 2, "b": -6}})
+}
+
+func TestE1InputIsOutput(t *testing.T) { // pydbsp
+	c := dbsp.NewCircuit()
+	in := dbsp.NewInput[string](c, "in")
+	out := dbsp.NewOutput(in.Stream, "out")
+	mustBuild(t, c)
+	want(t, out.Change(), nil)
+	mustStep(t, c)
+	want(t, out.Change(), nil)
+	must(t, in.Add("a", 3))
+	mustStep(t, c)
+	want(t, out.Change(), dbsp.ZSet[string]{"a": 3})
+
+	empty := dbsp.NewCircuit()
+	mustBuild(t, empty)
+	mustStep(t, empty)
+}
+
+func TestE2InsertThenDelete(t *testing.T) { // own
+	c := dbsp.NewCircuit()
+	weights, facts := dbsp.NewInput[string](c, "weights"), dbsp.NewSetInput[string](c, "facts")
+	w, f := dbsp.NewOutput(weights.Stream, "w"), dbsp.NewOutput(facts.Stream, "f")
+	mustBuild(t, c)
+	must(t, weights.Add("a", 1))
+	must(t, weights.Add("a", -1))
+	must(t, facts.Insert("a"))
+	must(t, facts.Delete("a"))
+	mustStep(t, c)
+	want(t, w.Change(), nil)
+	want(t, f.Change(), nil)
+	if n := entries(t, c); n != 0 {
+		t.Fatalf("%d entries kept", n)
+	}
+
+	must(t, weights.Add("a", -1))
+	must(t, weights.Add("a", 1))
+	must(t, facts.Delete("a"))
+	must(t, facts.Insert("a"))
+	mustStep(t, c)
+	want(t, w.Change(), nil)
+	want(t, f.Change(), set("a"))
+}
+
+func TestE3InsertTwice(t *testing.T) { // own
+	c := dbsp.NewCircuit()
+	weights, facts := dbsp.NewInput[string](c, "weights"), dbsp.NewSetInput[string](c, "facts")
+	w := dbsp.NewOutput(dbsp.Integrate(weights.Stream), "w")
+	f := dbsp.NewOutput(dbsp.Integrate(facts.Stream), "f")
+	mustBuild(t, c)
+	for range 2 {
+		must(t, weights.Add("x", 1))
+		must(t, facts.Insert("x"))
+		mustStep(t, c)
+	}
+	must(t, weights.Add("x", -1))
+	must(t, facts.Delete("x"))
+	mustStep(t, c)
+	want(t, w.Change(), set("x"))
+	want(t, f.Change(), nil)
+}
+
+func TestE4DeleteAbsent(t *testing.T) { // feldera, own
+	c := dbsp.NewCircuit()
+	in := dbsp.NewInput[string](c, "in")
+	out := dbsp.NewOutput(in.Stream, "out")
+	facts := dbsp.NewOutput(dbsp.Distinct(in.Stream), "facts")
+	mustBuild(t, c)
+	for _, w := range []int64{-1, 1} {
+		must(t, in.Add("x", w))
+		mustStep(t, c)
+		want(t, out.Change(), dbsp.ZSet[string]{"x": w})
+		want(t, facts.Change(), nil)
+	}
+	if n := entries(t, c); n != 0 {
+		t.Fatalf("%d entries kept", n)
+	}
+}
+
+func TestE10GreatestWeight(t *testing.T) { // own
+	sequence(t, dbsp.Integrate[string],
+		step[string, string]{dbsp.ZSet[string]{"x": math.MaxInt64 - 1}, dbsp.ZSet[string]{"x": math.MaxInt64 - 1}},
+		step[string, string]{set("x"), dbsp.ZSet[string]{"x": math.MaxInt64}},
+	)
+}
+
+func TestE11EmptyRecords(t *testing.T) { // specification of Go
+	sequence(t, dbsp.Distinct[struct{}],
+		step[struct{}, struct{}]{dbsp.ZSet[struct{}]{{}: 2}, set(struct{}{})},
+		step[struct{}, struct{}]{dbsp.ZSet[struct{}]{{}: -2}, dbsp.ZSet[struct{}]{{}: -1}},
+	)
+	sequence(t, dbsp.Distinct[string], step[string, string]{set("", "a"), set("", "a")})
+}
+
+func TestE12NegativeZero(t *testing.T) { // specification of Go
+	zero, negative := 0., math.Copysign(0, -1)
+	sequence(t, dbsp.Distinct[float64],
+		step[float64, float64]{set(zero), set(zero)},
+		step[float64, float64]{opposite(set(negative)), opposite(set(zero))},
+	)
+	// 1/x tells apart two records that are equal: its results stay for ever.
+	sequence(t, func(s *dbsp.Stream[float64]) *dbsp.Stream[float64] {
+		return dbsp.Integrate(dbsp.Map(s, func(x float64) float64 { return 1 / x }))
+	},
+		step[float64, float64]{set(zero), set(math.Inf(1))},
+		step[float64, float64]{opposite(set(negative)), dbsp.ZSet[float64]{math.Inf(1): 1, math.Inf(-1): -1}},
+	)
+}
+
+func TestE13Pointers(t *testing.T) { // specification of Go
+	a, b := new(int), new(int)
+	sequence(t, dbsp.Distinct[*int], step[*int, *int]{set(a, b), dbsp.ZSet[*int]{a: 1, b: 1}})
+}
+
+func TestE14MapToOne(t *testing.T) { // paper
+	one := func(s *dbsp.Stream[int]) *dbsp.Stream[string] { return dbsp.Map(s, func(int) string { return "all" }) }
+	sequence(t, one, step[int, string]{dbsp.ZSet[int]{1: 1, 2: 5, 3: -2}, dbsp.ZSet[string]{"all": 4}})
+}
+
+func TestE16NoAlias(t *testing.T) { // own
+	c := dbsp.NewCircuit()
+	in := dbsp.NewInput[string](c, "in")
+	out := dbsp.NewOutput(in.Stream, "out")
+	mustBuild(t, c)
+	z := set("a")
+	must(t, in.AddAll(z))
+	must(t, z.Add("b", 1))
+	mustStep(t, c)
+	first := out.Change()
+	want(t, first, set("a"))
+	must(t, in.Add("c", 1))
+	mustStep(t, c)
+	want(t, first, set("a"))
+	want(t, out.Change(), set("c"))
+}
+
+// An index serves joins on both sides, in a loop and outside of it, and holds its
+// records once by place.
+func TestIndexIsShared(t *testing.T) { // own
+	build := func(shared bool) (*dbsp.Circuit, *dbsp.SetInput[fact], []*dbsp.Output[fact]) {
+		c := dbsp.NewCircuit()
+		edges := dbsp.NewSetInput[fact](c, "edges")
+		from, to := dbsp.IndexBy(edges.Stream, byA), dbsp.IndexBy(edges.Stream, byB)
+		join := func(a, b *dbsp.Index[int, fact]) *dbsp.Stream[fact] {
+			if shared {
+				return dbsp.JoinIndexed(a, b, compose)
+			}
+			return dbsp.JoinIndexed(dbsp.IndexBy(edges.Stream, byB), dbsp.IndexBy(edges.Stream, byA), compose)
+		}
+		two := join(to, from)
+		again := join(to, from)
+		paths := dbsp.Loop(c, func(l *dbsp.LoopBody) *dbsp.Stream[fact] {
+			path := dbsp.NewVariable[fact](l, "path")
+			ends := dbsp.IndexBy(path.Stream, byB)
+			path.Define(dbsp.Plus(edges.Stream, dbsp.JoinIndexed(ends, from, compose), dbsp.JoinIndexed(ends, dbsp.IndexBy(path.Stream, byA), compose)))
+			return path.Result()
+		})
+		var outs []*dbsp.Output[fact]
+		for _, s := range []*dbsp.Stream[fact]{two, again, paths, join(to, from)} {
+			outs = append(outs, dbsp.NewOutput(s, ""))
+		}
+		mustBuild(t, c)
+		return c, edges, outs
+	}
+	c, edges, outs := build(true)
+	plain, plainEdges, plainOuts := build(false)
+	for step, change := range [][]fact{{{1, 2}, {2, 3}, {3, 1}}, {{3, 4}, {4, 4}}, {{2, 3}}, {{1, 2}, {5, 1}, {4, 4}}, {{2, 3}, {3, 1}}} {
+		for _, f := range change {
+			for _, in := range []*dbsp.SetInput[fact]{edges, plainEdges} {
+				if step == 2 || step == 3 && f.A != 5 {
+					must(t, in.Delete(f))
+				} else {
+					must(t, in.Insert(f))
+				}
+			}
+		}
+		mustStep(t, c)
+		mustStep(t, plain)
+		for i := range outs {
+			if got, want := outs[i].Change(), plainOuts[i].Change(); !got.Equal(want) {
+				t.Fatalf("step %d, output %d: got %v, want %v", step, i, got, want)
+			}
+		}
+		if c.Stats() != plain.Stats() {
+			t.Fatalf("step %d: %+v, want %+v", step, c.Stats(), plain.Stats())
+		}
+	}
+	// Each of the two other joins outside of the loop has two indexes of its own.
+	if got, want := entries(t, c), entries(t, plain)-4*4; got != want {
+		t.Fatalf("%d entries, want %d", got, want)
+	}
+}

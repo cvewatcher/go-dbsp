@@ -1,0 +1,49 @@
+FUZZ_TIME ?= 30s
+FUZZERS = $(shell grep -ho '^func Fuzz[A-Za-z]*' internal/oracle/fuzz_test.go | cut -d' ' -f2)
+
+DRAWS ?= 5
+
+.PHONY: test
+test:
+	go test -race ./...
+
+# These build programs and copies of the module, in temporary directories.
+.PHONY: functional
+functional:
+	go test -tags functional -run '^(TestX1TypesOfKeys|TestPlantedFaults)$$' -timeout 30m .
+
+.PHONY: cover
+cover:
+	go test -coverprofile=cover.out -coverpkg . ./...
+	go tool cover -html=cover.out -o cover.html
+
+.PHONY: fuzz
+fuzz:
+	@for f in $(FUZZERS); do \
+		go test -run '^$$' -fuzz "^$$f$$" -fuzztime $(FUZZ_TIME) ./internal/oracle || exit 1; \
+	done
+
+.PHONY: bench
+bench:
+	go test -run '^$$' -bench . -benchmem .
+
+.PHONY: lint
+lint:
+	golangci-lint run ./...
+
+# The comparison with other engines, see benchmarks/README.md.
+.PHONY: campaign
+campaign:
+	cd benchmarks && rm -rf data && mkdir -p bin && go build -o bin/ ./engine ./campaign ./streams ./plot && bin/streams -draws $(DRAWS)
+	cd benchmarks/rust && cargo build --release --locked && cp target/release/engines ../bin/
+	cd benchmarks && bin/campaign
+
+# Millions of facts, once the campaign is built. It needs 8 GB of memory.
+.PHONY: platform
+platform:
+	cd benchmarks && rm -rf large && bin/streams -platform -draws 1 -o large && bin/campaign -data large -o platform.txt
+
+# The figures of the README, from the results of the two above.
+.PHONY: plot
+plot:
+	cd benchmarks && bin/plot -o ../res results.txt platform.txt

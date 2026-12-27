@@ -1,0 +1,13 @@
+*.html
+*.test
+*.out
+*.pprof
+
+/dist/
+/benchmarks/bin/
+/benchmarks/data/
+/benchmarks/large/
+/benchmarks/platform.txt
+/benchmarks/results.txt
+/benchmarks/rust/target/
+/benchmarks/summary.txt

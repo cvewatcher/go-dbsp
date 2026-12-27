@@ -1,0 +1,173 @@
+package dbsp_test
+
+import (
+	"context"
+	"fmt"
+	"math/rand/v2"
+	"testing"
+
+	"github.com/cvewatcher/go-dbsp"
+)
+
+// Five graphs to follow the library from a version to the next. One operation is one
+// step, after a first one that loads the graph. The comparison with other engines
+// has its own setups, see benchmarks/.
+func BenchmarkClosure(b *testing.B) {
+	for _, x := range []struct {
+		name          string
+		nodes, edges  int
+		batch         int
+		acyclic, line bool
+	}{
+		{name: "W1_chain", nodes: 201, line: true},
+		{name: "W2_sparse", nodes: 2000, edges: 1800, batch: 1},
+		{name: "W3_acyclic", nodes: 1000, edges: 2000, batch: 1, acyclic: true},
+		{name: "W4_cyclic", nodes: 300, edges: 600, batch: 1},
+		{name: "W5_batch", nodes: 2000, edges: 1800, batch: 50},
+	} {
+		b.Run(x.name, func(b *testing.B) {
+			r := rand.New(rand.NewPCG(1, 1))
+			g := newGraph(b, closureOf)
+			var present []fact
+			if x.line {
+				present = chain(0, x.nodes-1)
+			}
+			known := map[fact]bool{}
+			draw := func() fact {
+				for {
+					e := fact{r.IntN(x.nodes), r.IntN(x.nodes)}
+					if x.acyclic && e.A > e.B {
+						e.A, e.B = e.B, e.A
+					}
+					if e.A != e.B && !known[e] {
+						known[e] = true
+						return e
+					}
+				}
+			}
+			for len(present) < x.edges {
+				present = append(present, draw())
+			}
+			must(b, g.edges.Insert(present...))
+			mustStep(b, g.Circuit)
+
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				if x.line { // cut in the middle, then repaired
+					if middle := present[100]; i%2 == 0 {
+						must(b, g.edges.Delete(middle))
+					} else {
+						must(b, g.edges.Insert(middle))
+					}
+				}
+				for range x.batch {
+					n := r.IntN(len(present))
+					must(b, g.edges.Delete(present[n]))
+					delete(known, present[n])
+					present[n] = draw()
+					must(b, g.edges.Insert(present[n]))
+				}
+				mustStep(b, g.Circuit)
+			}
+		})
+	}
+}
+
+// Case E15: the time by node must not grow with the number of nodes.
+func BenchmarkLongHistory(b *testing.B) {
+	for _, n := range []int{1_000, 4_000, 16_000} {
+		b.Run(fmt.Sprintf("retracted/%d", n), func(b *testing.B) {
+			g := newGraph(b, func(s *dbsp.Stream[fact]) *dbsp.Stream[int] { return reachedFrom(1, s) })
+			must(b, g.edges.Insert(fan(n)...))
+			mustStep(b, g.Circuit)
+			for i := 0; b.Loop(); i++ {
+				if i%2 == 0 {
+					must(b, g.edges.Delete(fact{1, 0}))
+				} else {
+					must(b, g.edges.Insert(fact{1, 0}))
+				}
+				mustStep(b, g.Circuit)
+			}
+			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(n), "ns/node")
+		})
+		// The history of the only record grows at each iteration.
+		b.Run(fmt.Sprintf("refused/%d", n), func(b *testing.B) {
+			g := newGraph(b, wins)
+			for b.Loop() {
+				must(b, g.edges.Insert(fact{1, 1}))
+				if err := g.Step(context.Background(), 16*n, ""); err == nil {
+					b.Fatal("settled")
+				}
+				must(b, g.Discard())
+			}
+			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(n), "ns/node")
+		})
+	}
+}
+
+// The first step of a join without recursion, by record.
+func BenchmarkJoinLoad(b *testing.B) {
+	const n = 100_000
+	for b.Loop() {
+		c := dbsp.NewCircuit()
+		orders, customers := dbsp.NewInput[fact](c, "orders"), dbsp.NewInput[fact](c, "customers")
+		dbsp.NewOutput(dbsp.Join(orders.Stream, customers.Stream, byB, byA, compose), "out")
+		mustBuild(b, c)
+		for i := range n {
+			must(b, orders.Add(fact{i, i % 1000}, 1))
+		}
+		for i := range 1000 {
+			must(b, customers.Add(fact{i, i}, 1))
+		}
+		mustStep(b, c)
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/n, "ns/record")
+}
+
+// Records are hashed and compared all along a step: the same query, on nodes
+// known by a number, then by a name.
+func BenchmarkRecords(b *testing.B) {
+	b.Run("numbers", func(b *testing.B) { benchmarkRecords(b, func(i int) int { return i }) })
+	b.Run("names", func(b *testing.B) {
+		benchmarkRecords(b, func(i int) string { return fmt.Sprintf("pkg:golang/github.com/org/component-%d", i) })
+	})
+}
+
+func benchmarkRecords[N comparable](b *testing.B, name func(int) N) {
+	type edge struct{ from, to N }
+	from, to := func(e edge) N { return e.from }, func(e edge) N { return e.to }
+	c := dbsp.NewCircuit()
+	edges, denied := dbsp.NewSetInput[edge](c, "edges"), dbsp.NewSetInput[N](c, "denied")
+	allowed := dbsp.AntiJoin(edges.Stream, denied.Stream, to, func(n N) N { return n })
+	paths := dbsp.Loop(c, func(l *dbsp.LoopBody) *dbsp.Stream[edge] {
+		path := dbsp.NewVariable[edge](l, "path")
+		longer := dbsp.Join(path.Stream, allowed, to, from, func(p, e edge) edge { return edge{p.from, e.to} })
+		path.Define(dbsp.Plus(allowed, longer))
+		return path.Result()
+	})
+	dbsp.NewOutput(dbsp.Reduce(paths, from, dbsp.Count[edge]), "reached")
+	mustBuild(b, c)
+
+	r := rand.New(rand.NewPCG(1, 1))
+	draw := func() edge { return edge{name(r.IntN(2000)), name(r.IntN(2000))} }
+	var present []edge
+	for range 1800 {
+		present = append(present, draw())
+	}
+	must(b, edges.Insert(present...))
+	for i := range 100 {
+		must(b, denied.Insert(name(i*7)))
+	}
+	mustStep(b, c)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		for range 50 {
+			n := r.IntN(len(present))
+			must(b, edges.Delete(present[n]))
+			present[n] = draw()
+			must(b, edges.Insert(present[n]))
+		}
+		mustStep(b, c)
+	}
+}
