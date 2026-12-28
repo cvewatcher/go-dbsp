@@ -16,10 +16,14 @@ type Circuit struct {
 	parts string    // the operator being built out of others, if any
 	seed  maphash.Seed
 
-	nodes   []*node // all of them, in the order of their construction
-	outer   []*node // those that are not in a loop
-	inputs  []input
-	outputs []output
+	nodes  []*node  // all of them, in the order of their construction
+	outer  schedule // of those that are not in a loop
+	always []*node  // that run at each step
+
+	waiting []*node  // inputs that have changes for the next step
+	touched []*node  // by the step going on
+	given   []output // that this step changes
+	taken   []output // that the last one did
 
 	ctx     context.Context
 	budget  int
@@ -51,6 +55,9 @@ type Stats struct {
 type node struct {
 	circuit *Circuit
 	loop    *LoopBody // that contains it, if any
+	place   *schedule
+	at      int // in this place
+	readers []*node
 	from    *LoopBody // that computes it, for the result of a loop
 	id      int
 	kind    string
@@ -64,30 +71,10 @@ type node struct {
 	drop     func(i int)
 	forget   func() // all that only concerns the step
 	traces   []memory
+	discard  func() // changes that wait, for an input
 
-	readers []*node
-	always  bool             // runs even when nothing that it reads has changed
-	due     map[int]struct{} // iterations at which it has to run
-	ran     bool             // at this iteration
-	touched bool             // by this step
-}
-
-// wake makes the operator run at iteration i.
-func (n *node) wake(i int) {
-	n.due[i] = struct{}{}
-	n.touched = true
-	if n.loop != nil {
-		n.loop.awake = true
-	}
-}
-
-// gives wakes the operators that read this one, which has changes at iteration i.
-func (n *node) gives(i int) {
-	n.touched = true
-	for _, r := range n.readers {
-		r.wake(i)
-	}
-	n.plan(i)
+	waits   bool // in Circuit.waiting
+	touched bool // in Circuit.touched
 }
 
 func (n *node) String() string {
@@ -134,7 +121,6 @@ func attach(c *Circuit, kind string, inputs ...*node) *node {
 		remember: func(int) error { return nil },
 		drop:     func(int) {},
 		forget:   func() {},
-		due:      map[int]struct{}{},
 	}
 	if c.phase != building {
 		n.fail("added after the construction ended")
@@ -155,11 +141,12 @@ func attach(c *Circuit, kind string, inputs ...*node) *node {
 		in.readers = append(in.readers, n)
 	}
 	c.nodes = append(c.nodes, n)
+	n.place = &c.outer
 	if c.loop != nil {
-		c.loop.nodes = append(c.loop.nodes, n)
-	} else {
-		c.outer = append(c.outer, n)
+		n.place = &c.loop.schedule
 	}
+	n.at = len(n.place.nodes)
+	n.place.nodes = append(n.place.nodes, n)
 	return n
 }
 
@@ -213,17 +200,22 @@ func (c *Circuit) Step(ctx context.Context, budget int, mark string) error {
 		if !done {
 			c.undo()
 		}
-		for _, n := range c.nodes {
-			if n.touched {
-				n.forget()
-				clear(n.due)
-				n.ran, n.touched = false, false
-			}
+		for _, n := range c.touched {
+			n.forget()
+			n.touched = false
 		}
+		c.touched, c.given = c.touched[:0], c.given[:0]
+		c.outer.clear()
 		c.phase, c.ctx, c.running = ready, nil, nil
 	}()
 
-	if err := c.iterate(c.outer, 0); err != nil {
+	for _, n := range c.waiting {
+		n.wake(0)
+	}
+	for _, n := range c.always {
+		n.wake(0)
+	}
+	if err := c.iterate(&c.outer, 0); err != nil {
 		return fmt.Errorf("%v: %w", c.running, err)
 	}
 	c.commit(mark)
@@ -231,61 +223,27 @@ func (c *Circuit) Step(ctx context.Context, budget int, mark string) error {
 	return nil
 }
 
-// iterate runs the operators that have something to read, then lets them remember.
-// An operator that is a loop makes others run.
-func (c *Circuit) iterate(nodes []*node, i int) error {
-	for _, n := range nodes {
-		if !n.always {
-			if len(n.due) == 0 {
-				continue
-			}
-			if _, ok := n.due[i]; !ok {
-				continue
-			}
-			delete(n.due, i)
-		}
-		n.ran, n.touched = true, true
-		c.running = n
-		if err := n.run(i); err != nil {
-			return err
-		}
-	}
-	for _, n := range nodes {
-		if !n.ran {
-			continue
-		}
-		n.ran = false
-		c.running = n
-		if err := n.remember(i); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (c *Circuit) commit(mark string) {
-	for _, n := range c.nodes {
-		if n.touched {
-			for _, t := range n.traces {
-				t.commit()
-			}
+	for _, n := range c.touched {
+		for _, t := range n.traces {
+			t.commit()
 		}
 	}
-	for _, in := range c.inputs {
-		in.discard()
+	c.discard()
+	for _, out := range c.taken {
+		out.clear()
 	}
-	for _, out := range c.outputs {
+	for _, out := range c.given {
 		out.take()
 	}
+	c.given, c.taken = c.taken[:0], c.given
 	c.last, c.mark = c.stats, mark
 }
 
 func (c *Circuit) undo() {
-	for _, n := range c.nodes {
-		if n.touched {
-			for _, t := range n.traces {
-				t.undo()
-			}
+	for _, n := range c.touched {
+		for _, t := range n.traces {
+			t.undo()
 		}
 	}
 }
@@ -308,10 +266,24 @@ func (c *Circuit) Discard() error {
 	if err := c.idle(); err != nil {
 		return err
 	}
-	for _, in := range c.inputs {
-		in.discard()
-	}
+	c.discard()
 	return nil
+}
+
+func (c *Circuit) discard() {
+	for _, n := range c.waiting {
+		n.discard()
+		n.waits = false
+	}
+	c.waiting = c.waiting[:0]
+}
+
+// wait is for an input that has a change for the next step.
+func (n *node) wait() {
+	if !n.waits {
+		n.waits = true
+		n.circuit.waiting = append(n.circuit.waiting, n)
+	}
 }
 
 // Stats returns those of the last step that was done.

@@ -45,7 +45,7 @@ An operator receives a change and gives a change. What this saves depends on the
 - **`Join`** needs what the other side already had. It remembers both.
 - **`Distinct` and `Reduce`** need the past of the records, or of the keys, that change. They remember what they received.
 
-A stream that has changes wakes the operators that read it, and only these run: a circuit may have thousands of operators, of which a small change concerns a few.
+A stream that has changes wakes the operators that read it, and only these run. A change that concerns 3 operators costs the same in a circuit of 10 and in one of 100,000.
 
 The work of a step then follows the records that move, and not those that are there. When a link is cut in the attack graph of a hundred hosts, 40 records move out of thousands. The step takes 0.04 ms, and a computation from scratch 16 ms.
 

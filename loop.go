@@ -1,9 +1,6 @@
 package dbsp
 
-import (
-	"container/heap"
-	"fmt"
-)
+import "fmt"
 
 // Loop computes relations that depend on themselves. All its variables start
 // empty. At each iteration, they take at once the sets that their definitions
@@ -27,11 +24,7 @@ func Loop[R any](c *Circuit, body func(*LoopBody) R) R {
 	}
 	l.closed = true
 	n = attach(c, "loop")
-	n.always = true
-	n.run = l.run
-	n.forget = func() {
-		l.agenda, l.awake = l.agenda[:0], false
-	}
+	l.node, n.run, n.forget = n, l.run, l.schedule.clear
 	return result
 }
 
@@ -40,63 +33,34 @@ type LoopBody struct {
 	circuit   *Circuit
 	closed    bool
 	variables []func()
-	nodes     []*node
-	agenda    agenda
-	now       int
+	node      *node // that runs the others
+	schedule  schedule
 	moved     bool // whether this iteration changed a variable
-	awake     bool // whether an operator of the loop has something to read
 }
 
 // run goes from an iteration that has work to the next. An iteration that
 // changes nothing does not end the loop: an edge added at the end of a long
 // path has no effect before the iteration that reaches it.
 func (l *LoopBody) run(int) error {
-	if !l.awake {
-		return nil
-	}
-	l.agenda = append(l.agenda, 0)
-	for len(l.agenda) > 0 {
-		l.now, l.moved = l.agenda[0], false
-		for len(l.agenda) > 0 && l.agenda[0] == l.now {
-			heap.Pop(&l.agenda)
+	s := &l.schedule
+	for len(s.coming) > 0 {
+		now := s.coming.take()
+		if now == lastIteration {
+			return fmt.Errorf("%w: iteration %d", ErrOverflow, now)
 		}
-		if l.now == lastIteration {
-			return fmt.Errorf("%w: iteration %d", ErrOverflow, l.now)
-		}
-		if err := l.circuit.iterate(l.nodes, l.now); err != nil {
+		l.moved = false
+		if err := l.circuit.iterate(s, now); err != nil {
 			return err
 		}
-		for _, n := range l.nodes {
-			if n.touched {
-				n.drop(l.now)
-			}
+		for _, n := range s.turns[now].gives {
+			n.drop(now)
 		}
+		s.end(now)
 		if l.moved {
 			l.circuit.stats.Iterations++
 		}
 	}
 	return nil
-}
-
-// plan makes the loop of n visit iteration i.
-func (n *node) plan(i int) {
-	if n.loop != nil && i > n.loop.now {
-		heap.Push(&n.loop.agenda, i)
-	}
-}
-
-// agenda is the heap of the iterations that have work.
-type agenda []int
-
-func (a agenda) Len() int           { return len(a) }
-func (a agenda) Less(i, j int) bool { return a[i] < a[j] }
-func (a agenda) Swap(i, j int)      { a[i], a[j] = a[j], a[i] }
-func (a *agenda) Push(i any)        { *a = append(*a, i.(int)) }
-func (a *agenda) Pop() any {
-	last := len(*a) - 1
-	i := (*a)[last]
-	*a = (*a)[:last]
-	return i
 }
 
 // Variable is a relation that a loop computes. In the loop, its stream is the

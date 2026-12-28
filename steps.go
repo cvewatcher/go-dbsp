@@ -8,7 +8,8 @@ package dbsp
 func Delay[T comparable](s *Stream[T]) *Stream[T] {
 	out := newStream[T](s.node.circuit, "delay", s.node)
 	out.node.refuseInLoop()
-	out.node.always = true
+	c := out.node.circuit
+	c.always = append(c.always, out.node)
 	last := newSet[T](out.node)
 	out.node.run = func(int) error {
 		for r, m := range last.all() {
@@ -35,7 +36,8 @@ func Delay[T comparable](s *Stream[T]) *Stream[T] {
 func Integrate[T comparable](s *Stream[T]) *Stream[T] {
 	out := newStream[T](s.node.circuit, "integrate", s.node)
 	out.node.refuseInLoop()
-	out.node.always = true
+	c := out.node.circuit
+	c.always = append(c.always, out.node)
 	total := newSet[T](out.node)
 	out.node.run = func(int) error {
 		changes, err := s.read(0)

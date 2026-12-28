@@ -111,7 +111,6 @@ func (d *distinct[T]) examine(i int, h uint64, r T, w int64) error {
 		if d.later[next] == nil {
 			d.later[next] = &table[T, struct{}]{}
 			d.node.wake(next)
-			d.node.plan(next)
 		}
 		if d.later[next].find(h, r) == nil {
 			d.later[next].push(h, r, struct{}{})

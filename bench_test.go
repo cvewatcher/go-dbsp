@@ -106,7 +106,7 @@ func BenchmarkLongHistory(b *testing.B) {
 
 // A change that one operator out of many reads.
 func BenchmarkIdle(b *testing.B) {
-	for _, n := range []int{10, 1000} {
+	for _, n := range []int{10, 1000, 100000} {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
 			c := dbsp.NewCircuit()
 			first, others := dbsp.NewInput[fact](c, "first"), dbsp.NewInput[fact](c, "others")

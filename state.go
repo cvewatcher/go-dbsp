@@ -131,12 +131,11 @@ func (c *Circuit) Load(s State, read func() (Entry, error)) error {
 	}
 
 	done = true
-	for _, in := range c.inputs {
-		in.discard()
+	c.discard()
+	for _, out := range c.taken {
+		out.clear()
 	}
-	for _, out := range c.outputs {
-		out.take()
-	}
+	c.taken = c.taken[:0]
 	c.mark, c.last = s.Mark, Stats{}
 	return nil
 }

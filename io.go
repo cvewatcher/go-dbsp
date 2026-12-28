@@ -5,12 +5,9 @@ import (
 	"iter"
 )
 
-type input interface {
-	discard()
-}
-
 type output interface {
-	take()
+	take()  // the change of the step
+	clear() // when there is none
 }
 
 // Input is a relation whose records may have any weight. Its changes are summed
@@ -29,7 +26,6 @@ func NewInput[T comparable](c *Circuit, name string) *Input[T] {
 		waiting: &batch[T]{},
 	}
 	in.node.refuseInLoop()
-	in.node.always = true
 	in.node.run = func(int) error {
 		if in.waiting.len() > 0 {
 			in.changes[0] = in.waiting
@@ -37,7 +33,7 @@ func NewInput[T comparable](c *Circuit, name string) *Input[T] {
 		}
 		return nil
 	}
-	c.inputs = append(c.inputs, in)
+	in.node.discard = in.discard
 	return in
 }
 
@@ -49,6 +45,7 @@ func (in *Input[T]) Add(r T, w int64) error {
 	if err := in.check(r, w); err != nil {
 		return fmt.Errorf("%v: %w", in.node, err)
 	}
+	in.node.wait()
 	return in.waiting.add(hashOf(in.node.circuit.seed, r), r, w)
 }
 
@@ -63,6 +60,7 @@ func (in *Input[T]) AddAll(z ZSet[T]) error {
 			return fmt.Errorf("%v: %w", in.node, err)
 		}
 	}
+	in.node.wait()
 	for r, w := range z {
 		_ = in.waiting.add(hashOf(in.node.circuit.seed, r), r, w) // checked above
 	}
@@ -82,9 +80,7 @@ func (in *Input[T]) check(r T, w int64) error {
 }
 
 func (in *Input[T]) discard() {
-	if in.waiting.size > 0 {
-		in.waiting = &batch[T]{}
-	}
+	in.waiting = &batch[T]{}
 }
 
 // SetInput is a relation whose records are present or absent. Inserting what is
@@ -102,7 +98,6 @@ func NewSetInput[T comparable](c *Circuit, name string) *SetInput[T] {
 		Stream: newStream[T](c, "setinput").Named(name),
 	}
 	in.node.refuseInLoop()
-	in.node.always = true
 	in.present = newSet[T](in.node)
 	in.node.run = func(int) error {
 		if err := c.visit(in.waiting.size); err != nil {
@@ -122,7 +117,7 @@ func NewSetInput[T comparable](c *Circuit, name string) *SetInput[T] {
 		}
 		return in.present.addAll(in.changes[0], 0, nil)
 	}
-	c.inputs = append(c.inputs, in)
+	in.node.discard = in.discard
 	return in
 }
 
@@ -142,6 +137,7 @@ func (in *SetInput[T]) set(records []T, present bool) error {
 }
 
 func (in *SetInput[T]) wait(r T, present bool) {
+	in.node.wait()
 	h := hashOf(in.node.circuit.seed, r)
 	if x := in.waiting.find(h, r); x != nil {
 		x.value = present
@@ -173,6 +169,7 @@ func (in *SetInput[T]) Replace(records iter.Seq[T]) error {
 		}
 	}
 	in.discard()
+	in.node.wait()
 	for x := range wanted.all() {
 		if !in.present.has(x.hash, x.record) {
 			in.waiting.push(x.hash, x.record, true)
@@ -201,17 +198,20 @@ func NewOutput[T comparable](s *Stream[T], name string) *Output[T] {
 		stream: s,
 		node:   attach(s.node.circuit, "output", s.node),
 	}
+	c := out.node.circuit
+	out.node.run = func(int) error {
+		c.given = append(c.given, out)
+		return nil
+	}
 	out.node.name, out.node.record = name, typeName[T]()
 	out.node.refuseInLoop()
-	s.node.circuit.outputs = append(s.node.circuit.outputs, out)
 	return out
 }
 
+func (out *Output[T]) clear() { out.change = nil }
+
 func (out *Output[T]) take() {
 	z := out.stream.changes[0]
-	if out.change = nil; z.len() == 0 {
-		return
-	}
 	out.change = make(ZSet[T], z.len())
 	for x := range z.all() {
 		out.change[x.record] = x.value
