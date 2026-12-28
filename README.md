@@ -1,6 +1,6 @@
 <div align="center">
-	<h1>dbsp</h1>
-	<p>Correct a result when its inputs change, instead of computing it again.</p>
+	<h1>go-dbsp</h1>
+	<p>A Golang implementation of <a href="https://doi.org/10.1007/s00778-025-00922-y">DBSP</a> from Budiu et al.</p>
 	<a href="https://pkg.go.dev/github.com/cvewatcher/go-dbsp"><img src="https://shields.io/badge/-reference-blue?logo=go&style=for-the-badge" alt="reference"></a>
 	<a href="https://coveralls.io/github/cvewatcher/go-dbsp?branch=main"><img src="https://img.shields.io/coverallsCoverage/github/cvewatcher/go-dbsp?style=for-the-badge" alt="Coverage Status"></a>
 	<br>
@@ -12,33 +12,18 @@
 
 You describe a computation once, as a circuit: joins, filters, loops. You then feed it changes, and it gives back the change of the result. It works for recursive computations too, where a fact that disappears may, or may not, take others with it.
 
-This module implements [DBSP](https://doi.org/10.1007/s00778-025-00922-y), the theory of M. Budiu, L. Ryzhyk and their co-authors, in Go and with the standard library alone.
-
- - [An example](#an-example)
- - [The words](#the-words)
- - [Which operator?](#which-operator)
- - [Files, topics and other streams](#files-topics-and-other-streams)
- - [What you can rely on](#what-you-can-rely-on)
- - [What to know before using it](#what-to-know-before-using-it)
- - [When things go wrong](#when-things-go-wrong)
- - [A word on performances](#a-word-on-performances)
-   - [How it works](#how-it-works)
-   - [Comparison](#comparison)
- - [Other implementations](#other-implementations)
- - [Requirements](#requirements)
-
 ## An example
-
-```sh
-go get github.com/cvewatcher/go-dbsp
-```
 
 Which node reaches which? The input is a set of edges, and the result all the pairs `(x, y)` such that `x` reaches `y`. A pair is an edge, or a pair followed by an edge.
 
-![The circuit: edges enter a loop, where each path is joined with the edges that follow it](res/paths.excalidraw.svg)
+<div align="center">
+	<img src="res/paths.excalidraw.svg" alt="The circuit: edges enter a loop, where each path is joined with the edges that follow it">
+</div>
 
 ```go
-type Edge struct{ From, To int }
+type Edge struct{
+	From, To int
+}
 
 c := dbsp.NewCircuit()
 edges := dbsp.NewSetInput[Edge](c, "edges")
