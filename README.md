@@ -163,17 +163,19 @@ goos: linux
 goarch: amd64
 pkg: github.com/cvewatcher/go-dbsp
 cpu: Intel(R) Xeon(R) Processor @ 2.10GHz
-BenchmarkClosure/W1_chain           	      96	  10721509 ns/op	 3064447 B/op	    1120 allocs/op
-BenchmarkClosure/W2_sparse          	    8655	    156463 ns/op	   60244 B/op	      62 allocs/op
-BenchmarkClosure/W3_acyclic         	   19710	     57003 ns/op	   15637 B/op	      47 allocs/op
-BenchmarkClosure/W4_cyclic          	     206	   5395448 ns/op	 1690366 B/op	     525 allocs/op
-BenchmarkClosure/W5_batch           	     235	   7050282 ns/op	 2887836 B/op	     732 allocs/op
-BenchmarkJoinLoad                   	      20	  64166622 ns/op	       641.7 ns/record	30496097 B/op	    3204 allocs/op
-BenchmarkRecords/numbers            	     230	   5036761 ns/op	 1906437 B/op	    2178 allocs/op
-BenchmarkRecords/names              	     170	   6935843 ns/op	 2695908 B/op	    2343 allocs/op
+BenchmarkClosure/W1_chain           	      92	  13188171 ns/op	 3064922 B/op	    1132 allocs/op
+BenchmarkClosure/W2_sparse          	    7705	    170341 ns/op	   53555 B/op	      59 allocs/op
+BenchmarkClosure/W3_acyclic         	   17658	     65447 ns/op	   15680 B/op	      47 allocs/op
+BenchmarkClosure/W4_cyclic          	     188	   6082052 ns/op	 1739086 B/op	     534 allocs/op
+BenchmarkClosure/W5_batch           	     216	   7847462 ns/op	 2839612 B/op	     722 allocs/op
+BenchmarkIdle/10                    	  981855	      1588 ns/op	158.8 ns/operator	     920 B/op	       8 allocs/op
+BenchmarkIdle/100000                	  930267	      1753 ns/op	0.01753 ns/operator	     918 B/op	       8 allocs/op
+BenchmarkJoinLoad                   	      22	  55097845 ns/op	551.0 ns/record	30497575 B/op	    3230 allocs/op
+BenchmarkRecords/numbers            	     195	   6031675 ns/op	 1919738 B/op	    2183 allocs/op
+BenchmarkRecords/names              	     139	   8141722 ns/op	 2618550 B/op	    2308 allocs/op
 ```
 
-An operation is one step on a graph that is loaded already, except for `JoinLoad`, which loads 100,000 records. `W1` cuts the middle of a chain of 200 nodes, `W2` and `W3` replace one edge out of some 2,000, and `W5` replaces 50.
+An operation is one step on a graph that is loaded already, except for `JoinLoad`, which loads 100,000 records. `Idle` changes what 3 operators read, among 20 others or 200,000. `W1` cuts the middle of a chain of 200 nodes, `W2` and `W3` replace one edge out of some 2,000, and `W5` replaces 50.
 
 - **Small changes are its strength.** The work follows the records that move, and not those that are there.
 - **Large changes are not.** When a change moves much of the result, computing again is faster: from somewhere between 1 and 10 links replaced, on a graph of 500 hosts. Measure on your case, and if most of your changes are like this, start again each time.
@@ -192,7 +194,7 @@ The same changes go to five programs, that must give the same results: this modu
 
 ![Time, bytes and allocations for three changes of an attack graph](res/benchmarks-attack.svg)
 
-Over the 300 cases of a small attack graph, the module is the fastest in 273. Among the three libraries, it allocates the fewest bytes and holds the least memory in all.
+Over the 300 cases of a small attack graph, the module is the fastest in 270. Among the three libraries, it allocates the fewest bytes and holds the least memory in all.
 
 **The same, on a platform**: up to 3 million facts, with rules that recurse and negate.
 
@@ -202,7 +204,7 @@ Over the 300 cases of a small attack graph, the module is the fastest in 273. Am
 
 ![Time, bytes and allocations for three changes of a closure](res/benchmarks-closure.svg)
 
-`ddflow-go` is the fastest in 45 of the 96 cases of closure, and this module in 32.
+`ddflow-go` is the fastest in 46 of the 96 cases of closure, and this module in 28.
 
 The memory that stays, once all is loaded:
 
@@ -210,9 +212,9 @@ The memory that stays, once all is loaded:
 |---|---|---|---|---|
 | Attack graph, 100 hosts | **1.4 MB** | | 3.0 MB | 3.0 MB |
 | Closure, 500 hosts and 1,000 links | **11 MB** | 14 MB | 19 MB | 39 MB |
-| Platform, 100,000 services | **168 MB** | | 222 MB | 249 MB |
+| Platform, 100,000 services | **168 MB** | | 221 MB | 251 MB |
 
-The process takes more than this: garbage waits to be collected. On this platform, it went up to 0.56 GB here, and to 0.33 GB with Differential Dataflow.
+The process takes more than this: garbage waits to be collected. On this platform, it went up to 0.54 GB here, and to 0.33 GB with Differential Dataflow.
 
 These are medians, over 5 graphs for the attack graph and the closure, and over the 18 kinds of change of one graph for the platform, on one core (Go 1.27.5, crate `dbsp` 0.401.0, Differential Dataflow 0.26.1, 28 December 2026). Bytes and allocations come from the runtime for Go, and from an allocator that counts for Rust, which slows these two by 4 to 8%. The [comparison](benchmarks/README.md) covers 102 setups, and tells how they were chosen and how to run them.
 

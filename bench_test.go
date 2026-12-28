@@ -1,6 +1,7 @@
 package dbsp_test
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"testing"
@@ -55,20 +56,28 @@ func BenchmarkClosure(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; b.Loop(); i++ {
 				if x.line { // cut in the middle, then repaired
-					if middle := present[100]; i%2 == 0 {
-						require.NoError(b, g.edges.Delete(middle))
-					} else {
-						require.NoError(b, g.edges.Insert(middle))
+					set := g.edges.Insert
+					if i%2 == 0 {
+						set = g.edges.Delete
+					}
+					if err := set(present[100]); err != nil {
+						b.Fatal(err)
 					}
 				}
 				for range x.batch {
 					n := r.IntN(len(present))
-					require.NoError(b, g.edges.Delete(present[n]))
+					if err := g.edges.Delete(present[n]); err != nil {
+						b.Fatal(err)
+					}
 					delete(known, present[n])
 					present[n] = draw()
-					require.NoError(b, g.edges.Insert(present[n]))
+					if err := g.edges.Insert(present[n]); err != nil {
+						b.Fatal(err)
+					}
 				}
-				require.NoError(b, g.Step(b.Context(), enough, ""))
+				if err := g.Step(b.Context(), enough, ""); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
@@ -82,12 +91,16 @@ func BenchmarkLongHistory(b *testing.B) {
 			require.NoError(b, g.edges.Insert(fan(n)...))
 			require.NoError(b, g.Step(b.Context(), enough, ""))
 			for i := 0; b.Loop(); i++ {
+				set := g.edges.Insert
 				if i%2 == 0 {
-					require.NoError(b, g.edges.Delete(fact{1, 0}))
-				} else {
-					require.NoError(b, g.edges.Insert(fact{1, 0}))
+					set = g.edges.Delete
 				}
-				require.NoError(b, g.Step(b.Context(), enough, ""))
+				if err := set(fact{1, 0}); err != nil {
+					b.Fatal(err)
+				}
+				if err := g.Step(b.Context(), enough, ""); err != nil {
+					b.Fatal(err)
+				}
 			}
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(n), "ns/node")
 		})
@@ -95,9 +108,15 @@ func BenchmarkLongHistory(b *testing.B) {
 		b.Run(fmt.Sprintf("refused/%d", n), func(b *testing.B) {
 			g := newGraph(b, wins)
 			for b.Loop() {
-				require.NoError(b, g.edges.Insert(fact{1, 1}))
-				require.ErrorIs(b, g.Step(b.Context(), 16*n, ""), dbsp.ErrBudget)
-				require.NoError(b, g.Discard())
+				if err := g.edges.Insert(fact{1, 1}); err != nil {
+					b.Fatal(err)
+				}
+				if err := g.Step(b.Context(), 16*n, ""); !errors.Is(err, dbsp.ErrBudget) {
+					b.Fatal(err)
+				}
+				if err := g.Discard(); err != nil {
+					b.Fatal(err)
+				}
 			}
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(n), "ns/node")
 		})
@@ -135,14 +154,22 @@ func BenchmarkJoinLoad(b *testing.B) {
 		c := dbsp.NewCircuit()
 		orders, customers := dbsp.NewInput[fact](c, "orders"), dbsp.NewInput[fact](c, "customers")
 		dbsp.NewOutput(dbsp.Join(orders.Stream, customers.Stream, byB, byA, compose), "out")
-		require.NoError(b, c.Build())
+		if err := c.Build(); err != nil {
+			b.Fatal(err)
+		}
 		for i := range n {
-			require.NoError(b, orders.Add(fact{i, i % 1000}, 1))
+			if err := orders.Add(fact{i, i % 1000}, 1); err != nil {
+				b.Fatal(err)
+			}
 		}
 		for i := range 1000 {
-			require.NoError(b, customers.Add(fact{i, i}, 1))
+			if err := customers.Add(fact{i, i}, 1); err != nil {
+				b.Fatal(err)
+			}
 		}
-		require.NoError(b, c.Step(b.Context(), enough, ""))
+		if err := c.Step(b.Context(), enough, ""); err != nil {
+			b.Fatal(err)
+		}
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/n, "ns/record")
 }
@@ -187,10 +214,16 @@ func benchmarkRecords[N comparable](b *testing.B, name func(int) N) {
 	for b.Loop() {
 		for range 50 {
 			n := r.IntN(len(present))
-			require.NoError(b, edges.Delete(present[n]))
+			if err := edges.Delete(present[n]); err != nil {
+				b.Fatal(err)
+			}
 			present[n] = draw()
-			require.NoError(b, edges.Insert(present[n]))
+			if err := edges.Insert(present[n]); err != nil {
+				b.Fatal(err)
+			}
 		}
-		require.NoError(b, c.Step(b.Context(), enough, ""))
+		if err := c.Step(b.Context(), enough, ""); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
