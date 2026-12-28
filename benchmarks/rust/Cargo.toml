@@ -1,0 +1,10 @@
+[package]
+name = "engines"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+dbsp = "=0.401.0"
+differential-dataflow = "=0.26.1"
+timely = "0"
