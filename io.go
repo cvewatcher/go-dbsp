@@ -29,9 +29,11 @@ func NewInput[T comparable](c *Circuit, name string) *Input[T] {
 		waiting: &batch[T]{},
 	}
 	in.node.refuseInLoop()
+	in.node.always = true
 	in.node.run = func(int) error {
 		if in.waiting.len() > 0 {
 			in.changes[0] = in.waiting
+			in.node.gives(0)
 		}
 		return nil
 	}
@@ -80,7 +82,9 @@ func (in *Input[T]) check(r T, w int64) error {
 }
 
 func (in *Input[T]) discard() {
-	in.waiting = &batch[T]{}
+	if in.waiting.size > 0 {
+		in.waiting = &batch[T]{}
+	}
 }
 
 // SetInput is a relation whose records are present or absent. Inserting what is
@@ -98,6 +102,7 @@ func NewSetInput[T comparable](c *Circuit, name string) *SetInput[T] {
 		Stream: newStream[T](c, "setinput").Named(name),
 	}
 	in.node.refuseInLoop()
+	in.node.always = true
 	in.present = newSet[T](in.node)
 	in.node.run = func(int) error {
 		if err := c.visit(in.waiting.size); err != nil {
@@ -195,7 +200,6 @@ func NewOutput[T comparable](s *Stream[T], name string) *Output[T] {
 	out := &Output[T]{
 		stream: s,
 		node:   attach(s.node.circuit, "output", s.node),
-		change: ZSet[T]{},
 	}
 	out.node.name, out.node.record = name, typeName[T]()
 	out.node.refuseInLoop()
@@ -205,6 +209,9 @@ func NewOutput[T comparable](s *Stream[T], name string) *Output[T] {
 
 func (out *Output[T]) take() {
 	z := out.stream.changes[0]
+	if out.change = nil; z.len() == 0 {
+		return
+	}
 	out.change = make(ZSet[T], z.len())
 	for x := range z.all() {
 		out.change[x.record] = x.value
@@ -214,5 +221,8 @@ func (out *Output[T]) take() {
 // Change returns the change of the last step that was done. It belongs to the
 // caller: the next step makes another one.
 func (out *Output[T]) Change() ZSet[T] {
+	if out.change == nil {
+		out.change = ZSet[T]{}
+	}
 	return out.change
 }

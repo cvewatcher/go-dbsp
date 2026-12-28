@@ -80,7 +80,7 @@ func (s *Stream[T]) at(i int) *batch[T] {
 			z = &batch[T]{}
 		}
 		s.changes[i] = z
-		s.node.plan(i)
+		s.node.gives(i)
 	}
 	return z
 }

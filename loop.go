@@ -27,7 +27,11 @@ func Loop[R any](c *Circuit, body func(*LoopBody) R) R {
 	}
 	l.closed = true
 	n = attach(c, "loop")
-	n.run, n.forget = l.run, func() { l.agenda = l.agenda[:0] }
+	n.always = true
+	n.run = l.run
+	n.forget = func() {
+		l.agenda, l.awake = l.agenda[:0], false
+	}
 	return result
 }
 
@@ -40,12 +44,16 @@ type LoopBody struct {
 	agenda    agenda
 	now       int
 	moved     bool // whether this iteration changed a variable
+	awake     bool // whether an operator of the loop has something to read
 }
 
 // run goes from an iteration that has work to the next. An iteration that
 // changes nothing does not end the loop: an edge added at the end of a long
 // path has no effect before the iteration that reaches it.
 func (l *LoopBody) run(int) error {
+	if !l.awake {
+		return nil
+	}
 	l.agenda = append(l.agenda, 0)
 	for len(l.agenda) > 0 {
 		l.now, l.moved = l.agenda[0], false
@@ -59,7 +67,9 @@ func (l *LoopBody) run(int) error {
 			return err
 		}
 		for _, n := range l.nodes {
-			n.drop(l.now)
+			if n.touched {
+				n.drop(l.now)
+			}
 		}
 		if l.moved {
 			l.circuit.stats.Iterations++

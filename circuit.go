@@ -64,6 +64,30 @@ type node struct {
 	drop     func(i int)
 	forget   func() // all that only concerns the step
 	traces   []memory
+
+	readers []*node
+	always  bool             // runs even when nothing that it reads has changed
+	due     map[int]struct{} // iterations at which it has to run
+	ran     bool             // at this iteration
+	touched bool             // by this step
+}
+
+// wake makes the operator run at iteration i.
+func (n *node) wake(i int) {
+	n.due[i] = struct{}{}
+	n.touched = true
+	if n.loop != nil {
+		n.loop.awake = true
+	}
+}
+
+// gives wakes the operators that read this one, which has changes at iteration i.
+func (n *node) gives(i int) {
+	n.touched = true
+	for _, r := range n.readers {
+		r.wake(i)
+	}
+	n.plan(i)
 }
 
 func (n *node) String() string {
@@ -110,6 +134,7 @@ func attach(c *Circuit, kind string, inputs ...*node) *node {
 		remember: func(int) error { return nil },
 		drop:     func(int) {},
 		forget:   func() {},
+		due:      map[int]struct{}{},
 	}
 	if c.phase != building {
 		n.fail("added after the construction ended")
@@ -127,6 +152,7 @@ func attach(c *Circuit, kind string, inputs ...*node) *node {
 		case in.from != nil && !in.from.closed:
 			n.fail("reads %v, the result of a loop, inside of this loop", in)
 		}
+		in.readers = append(in.readers, n)
 	}
 	c.nodes = append(c.nodes, n)
 	if c.loop != nil {
@@ -188,7 +214,11 @@ func (c *Circuit) Step(ctx context.Context, budget int, mark string) error {
 			c.undo()
 		}
 		for _, n := range c.nodes {
-			n.forget()
+			if n.touched {
+				n.forget()
+				clear(n.due)
+				n.ran, n.touched = false, false
+			}
 		}
 		c.phase, c.ctx, c.running = ready, nil, nil
 	}()
@@ -201,16 +231,30 @@ func (c *Circuit) Step(ctx context.Context, budget int, mark string) error {
 	return nil
 }
 
-// iterate runs operators, then lets them remember. An operator that is a loop
-// makes others run.
+// iterate runs the operators that have something to read, then lets them remember.
+// An operator that is a loop makes others run.
 func (c *Circuit) iterate(nodes []*node, i int) error {
 	for _, n := range nodes {
+		if !n.always {
+			if len(n.due) == 0 {
+				continue
+			}
+			if _, ok := n.due[i]; !ok {
+				continue
+			}
+			delete(n.due, i)
+		}
+		n.ran, n.touched = true, true
 		c.running = n
 		if err := n.run(i); err != nil {
 			return err
 		}
 	}
 	for _, n := range nodes {
+		if !n.ran {
+			continue
+		}
+		n.ran = false
 		c.running = n
 		if err := n.remember(i); err != nil {
 			return err
@@ -221,8 +265,10 @@ func (c *Circuit) iterate(nodes []*node, i int) error {
 
 func (c *Circuit) commit(mark string) {
 	for _, n := range c.nodes {
-		for _, t := range n.traces {
-			t.commit()
+		if n.touched {
+			for _, t := range n.traces {
+				t.commit()
+			}
 		}
 	}
 	for _, in := range c.inputs {
@@ -236,8 +282,10 @@ func (c *Circuit) commit(mark string) {
 
 func (c *Circuit) undo() {
 	for _, n := range c.nodes {
-		for _, t := range n.traces {
-			t.undo()
+		if n.touched {
+			for _, t := range n.traces {
+				t.undo()
+			}
 		}
 	}
 }

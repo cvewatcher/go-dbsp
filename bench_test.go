@@ -104,6 +104,30 @@ func BenchmarkLongHistory(b *testing.B) {
 	}
 }
 
+// A change that one operator out of many reads.
+func BenchmarkIdle(b *testing.B) {
+	for _, n := range []int{10, 1000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			c := dbsp.NewCircuit()
+			first, others := dbsp.NewInput[fact](c, "first"), dbsp.NewInput[fact](c, "others")
+			dbsp.NewOutput(dbsp.Distinct(first.Stream), "first")
+			for range n {
+				dbsp.NewOutput(dbsp.Distinct(others.Stream), "others")
+			}
+			require.NoError(b, c.Build())
+			for i := 0; b.Loop(); i++ {
+				if err := first.Add(fact{i, i}, 1); err != nil {
+					b.Fatal(err)
+				}
+				if err := c.Step(b.Context(), enough, ""); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(n), "ns/operator")
+		})
+	}
+}
+
 // The first step of a join without recursion, by record.
 func BenchmarkJoinLoad(b *testing.B) {
 	const n = 100_000
