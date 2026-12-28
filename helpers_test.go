@@ -1,9 +1,10 @@
 package dbsp_test
 
 import (
-	"context"
 	"io"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/cvewatcher/go-dbsp"
 )
@@ -37,48 +38,20 @@ func opposite[T comparable](z dbsp.ZSet[T]) dbsp.ZSet[T] {
 	return n
 }
 
-func must(t testing.TB, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 // entries is the size of what a circuit remembers.
 func entries(t testing.TB, c *dbsp.Circuit) int {
 	t.Helper()
 	s, err := c.State()
-	must(t, err)
+	require.NoError(t, err)
 	return s.Entries
-}
-
-func want[T comparable](t *testing.T, got, want dbsp.ZSet[T]) {
-	t.Helper()
-	if !got.Equal(want) {
-		t.Fatalf("got %v, want %v", got, want)
-	}
-}
-
-func mustBuild(t testing.TB, c *dbsp.Circuit) {
-	t.Helper()
-	if err := c.Build(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func mustStep(t testing.TB, c *dbsp.Circuit) {
-	t.Helper()
-	must(t, c.Step(context.Background(), enough, ""))
 }
 
 // snapshot is all that a circuit remembers.
 func snapshot(t testing.TB, c *dbsp.Circuit) map[dbsp.Entry]bool {
 	t.Helper()
 	s := map[dbsp.Entry]bool{}
-	must(t, c.Save(func(e dbsp.Entry) error { s[e] = true; return nil }))
-	if n := entries(t, c); n != len(s) {
-		t.Fatalf("State announces %d entries, Save gives %d", n, len(s))
-	}
+	require.NoError(t, c.Save(func(e dbsp.Entry) error { s[e] = true; return nil }))
+	require.Len(t, s, entries(t, c), "what State announces")
 	return s
 }
 

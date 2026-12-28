@@ -1,11 +1,12 @@
 package dbsp_test
 
 import (
-	"context"
 	"maps"
 	"math/rand/v2"
 	"slices"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/cvewatcher/go-dbsp"
 )
@@ -43,17 +44,17 @@ func newGraph[T comparable](t testing.TB, query func(*dbsp.Stream[fact]) *dbsp.S
 	c := dbsp.NewCircuit()
 	g := &graph[T]{Circuit: c, edges: dbsp.NewSetInput[fact](c, "edges"), total: dbsp.ZSet[T]{}}
 	g.out = dbsp.NewOutput(query(g.edges.Stream), "out")
-	mustBuild(t, c)
+	require.NoError(t, c.Build())
 	return g
 }
 
 // step inserts and deletes edges, and returns the change.
 func (g *graph[T]) step(t testing.TB, insert, remove []fact) dbsp.ZSet[T] {
 	t.Helper()
-	must(t, g.edges.Insert(insert...))
-	must(t, g.edges.Delete(remove...))
-	mustStep(t, g.Circuit)
-	must(t, g.total.AddAll(g.out.Change()))
+	require.NoError(t, g.edges.Insert(insert...))
+	require.NoError(t, g.edges.Delete(remove...))
+	require.NoError(t, g.Step(t.Context(), enough, ""))
+	require.NoError(t, g.total.AddAll(g.out.Change()))
 	return g.out.Change()
 }
 
@@ -79,44 +80,37 @@ var eight = []struct {
 	{insert: []fact{{3, 2}}, remove: []fact{{2, 3}}, size: 16},
 }
 
-func TestR1Closure(t *testing.T) { // feldera
+func Test_U_R1_Closure(t *testing.T) { // feldera
 	g := newGraph(t, closureOf)
 	for i, s := range eight {
 		change := g.step(t, s.insert, s.remove)
-		if len(g.total) != s.size {
-			t.Fatalf("step %d: %d pairs, want %d", i+1, len(g.total), s.size)
-		}
+		require.Len(t, g.total, s.size, "step %d", i+1)
 		switch i {
 		case 2:
-			want(t, change, nil)
+			require.Empty(t, change)
 		case 3:
-			want(t, change, set(fact{1, 1}, fact{2, 1}, fact{2, 2}, fact{3, 1}, fact{3, 2}, fact{3, 3}))
+			require.Equal(t, set(fact{1, 1}, fact{2, 1}, fact{2, 2}, fact{3, 1}, fact{3, 2}, fact{3, 3}), change)
 		case 4:
-			want(t, change, opposite(set(fact{1, 1}, fact{2, 1}, fact{2, 2}, fact{3, 1}, fact{3, 2}, fact{3, 3})))
+			require.Equal(t, opposite(set(fact{1, 1}, fact{2, 1}, fact{2, 2}, fact{3, 1}, fact{3, 2}, fact{3, 3})), change)
 		}
 	}
-	for _, w := range g.total {
-		if w != 1 {
-			t.Fatalf("a loop gives a set, not %v", g.total)
-		}
+	for r, w := range g.total {
+		require.EqualValues(t, 1, w, "a loop gives a set: %v", r)
 	}
 }
 
-func TestR2NothingIsLeft(t *testing.T) { // feldera, issue 4028
+func Test_U_R2_NothingIsLeft(t *testing.T) { // feldera, issue 4028
 	g, edges := newGraph(t, closureOf), chain(0, 100)
 	for range 10 {
 		g.step(t, edges, nil)
-		if len(g.total) != 5050 {
-			t.Fatalf("%d pairs", len(g.total))
-		}
+		require.Len(t, g.total, 5050)
 		g.step(t, nil, edges)
-		if n := entries(t, g.Circuit); len(g.total) != 0 || n != 0 {
-			t.Fatalf("%d pairs and %d entries are left", len(g.total), n)
-		}
+		require.Empty(t, g.total)
+		require.Zero(t, entries(t, g.Circuit))
 	}
 }
 
-func TestR3CycleWithoutSupport(t *testing.T) { // manuscript, own
+func Test_U_R3_CycleWithoutSupport(t *testing.T) { // own
 	c := dbsp.NewCircuit()
 	entry, edges := dbsp.NewSetInput[int](c, "entry"), dbsp.NewSetInput[fact](c, "edges")
 	out := dbsp.NewOutput(dbsp.Loop(c, func(l *dbsp.LoopBody) *dbsp.Stream[int] {
@@ -125,17 +119,17 @@ func TestR3CycleWithoutSupport(t *testing.T) { // manuscript, own
 		reached.Define(dbsp.Plus(entry.Stream, next))
 		return reached.Result()
 	}), "out")
-	mustBuild(t, c)
-	must(t, entry.Insert(1))
-	must(t, edges.Insert(fact{1, 2}, fact{2, 3}, fact{3, 2}))
-	mustStep(t, c)
-	want(t, out.Change(), set(1, 2, 3))
-	must(t, edges.Delete(fact{1, 2}))
-	mustStep(t, c)
-	want(t, out.Change(), opposite(set(2, 3)))
+	require.NoError(t, c.Build())
+	require.NoError(t, entry.Insert(1))
+	require.NoError(t, edges.Insert(fact{1, 2}, fact{2, 3}, fact{3, 2}))
+	require.NoError(t, c.Step(t.Context(), enough, ""))
+	require.Equal(t, set(1, 2, 3), out.Change())
+	require.NoError(t, edges.Delete(fact{1, 2}))
+	require.NoError(t, c.Step(t.Context(), enough, ""))
+	require.Equal(t, opposite(set(2, 3)), out.Change())
 }
 
-func TestR4MiddleOfChain(t *testing.T) { // own
+func Test_U_R4_MiddleOfChain(t *testing.T) { // own
 	g := newGraph(t, closureOf)
 	middle := []fact{{100, 101}}
 	for i, s := range []struct {
@@ -148,31 +142,27 @@ func TestR4MiddleOfChain(t *testing.T) { // own
 		{middle, nil, 10_100, 1},
 	} {
 		change := g.step(t, s.insert, s.remove)
-		if len(change) != s.size {
-			t.Fatalf("step %d: %d pairs change, want %d", i+1, len(change), s.size)
-		}
+		require.Len(t, change, s.size, "step %d", i+1)
 		for r, w := range change {
-			if w != s.weight {
-				t.Fatalf("step %d: %v has weight %d", i+1, r, w)
-			}
+			require.Equal(t, s.weight, w, "step %d: %v", i+1, r)
 		}
 	}
 }
 
-func TestR5AnotherRoad(t *testing.T) { // own
+func Test_U_R5_AnotherRoad(t *testing.T) { // own
 	g := newGraph(t, closureOf)
 	g.step(t, []fact{{1, 2}, {2, 3}, {3, 4}, {1, 4}}, nil)
-	want(t, g.step(t, nil, []fact{{1, 4}}), nil)
-	want(t, g.step(t, nil, []fact{{2, 3}}), opposite(set(fact{1, 3}, fact{1, 4}, fact{2, 3}, fact{2, 4})))
+	require.Empty(t, g.step(t, nil, []fact{{1, 4}}))
+	require.Equal(t, opposite(set(fact{1, 3}, fact{1, 4}, fact{2, 3}, fact{2, 4})), g.step(t, nil, []fact{{2, 3}}))
 }
 
-func TestR6EndOfPath(t *testing.T) { // manuscript
+func Test_U_R6_EndOfPath(t *testing.T) { // own
 	g := newGraph(t, func(s *dbsp.Stream[fact]) *dbsp.Stream[int] { return reachedFrom(1, s) })
 	g.step(t, chain(1, 5), nil)
-	want(t, g.step(t, []fact{{5, 6}}, nil), set(6))
+	require.Equal(t, set(6), g.step(t, []fact{{5, 6}}, nil))
 }
 
-func TestR7TwoRelations(t *testing.T) { // after paper, feldera
+func Test_U_R7_TwoRelations(t *testing.T) { // after paper, feldera
 	type (
 		blue struct{ from, to int }
 		red  struct{ from, to int }
@@ -194,16 +184,16 @@ func TestR7TwoRelations(t *testing.T) { // after paper, feldera
 		return results{p.Result(), q.Result()}
 	})
 	p, q := dbsp.NewOutput(r.p, "p"), dbsp.NewOutput(r.q, "q")
-	mustBuild(t, c)
-	must(t, blues.Insert(blue{1, 2}, blue{3, 4}))
-	must(t, reds.Insert(red{2, 3}))
-	mustStep(t, c)
-	want(t, p.Change(), set(blue{1, 2}, blue{1, 4}, blue{2, 4}, blue{3, 4}))
-	want(t, q.Change(), set(red{1, 3}, red{2, 3}))
-	must(t, reds.Delete(red{2, 3}))
-	mustStep(t, c)
-	want(t, p.Change(), opposite(set(blue{1, 4}, blue{2, 4})))
-	want(t, q.Change(), opposite(set(red{1, 3}, red{2, 3})))
+	require.NoError(t, c.Build())
+	require.NoError(t, blues.Insert(blue{1, 2}, blue{3, 4}))
+	require.NoError(t, reds.Insert(red{2, 3}))
+	require.NoError(t, c.Step(t.Context(), enough, ""))
+	require.Equal(t, set(blue{1, 2}, blue{1, 4}, blue{2, 4}, blue{3, 4}), p.Change())
+	require.Equal(t, set(red{1, 3}, red{2, 3}), q.Change())
+	require.NoError(t, reds.Delete(red{2, 3}))
+	require.NoError(t, c.Step(t.Context(), enough, ""))
+	require.Equal(t, opposite(set(blue{1, 4}, blue{2, 4})), p.Change())
+	require.Equal(t, opposite(set(red{1, 3}, red{2, 3})), q.Change())
 }
 
 // doubling joins paths with paths. It is also the grammar S -> S S | a, where a
@@ -216,28 +206,26 @@ func doubling(edges *dbsp.Stream[fact]) *dbsp.Stream[fact] {
 	})
 }
 
-func TestR8PathsWithPaths(t *testing.T) { // feldera
+func Test_U_R8_PathsWithPaths(t *testing.T) { // feldera
 	for _, x := range []struct {
 		query      func(*dbsp.Stream[fact]) *dbsp.Stream[fact]
 		iterations int
 	}{{doubling, 4}, {closureOf, 8}} {
 		g := newGraph(t, x.query)
 		g.step(t, chain(0, 8), nil)
-		if n := g.Stats().Iterations; len(g.total) != 36 || n != x.iterations {
-			t.Fatalf("%d pairs in %d iterations, want 36 in %d", len(g.total), n, x.iterations)
-		}
+		require.Len(t, g.total, 36)
+		require.Equal(t, x.iterations, g.Stats().Iterations)
 	}
 }
 
-func TestR9Grammar(t *testing.T) { // feldera
+func Test_U_R9_Grammar(t *testing.T) { // feldera
 	g := newGraph(t, doubling)
 	g.step(t, chain(0, 4), nil)
-	if n := g.Stats().Iterations; len(g.total) != 10 || n != 3 {
-		t.Fatalf("%d spans in %d iterations, want 10 in 3", len(g.total), n)
-	}
+	require.Len(t, g.total, 10)
+	require.Equal(t, 3, g.Stats().Iterations)
 }
 
-func TestR10TwoLoopsInARow(t *testing.T) { // pydbsp
+func Test_U_R10_TwoLoopsInARow(t *testing.T) { // pydbsp
 	c := dbsp.NewCircuit()
 	edges := dbsp.NewSetInput[fact](c, "edges")
 	nodes := dbsp.Distinct(dbsp.FlatMap(edges.Stream, func(e fact) []int { return []int{e.A, e.B} }))
@@ -251,18 +239,18 @@ func TestR10TwoLoopsInARow(t *testing.T) { // pydbsp
 		return [2]*dbsp.Stream[int]{a.Result(), b.Result()}
 	})
 	a, b := dbsp.NewOutput(r[0], "a"), dbsp.NewOutput(r[1], "b")
-	mustBuild(t, c)
-	must(t, edges.Insert(chain(0, 3)...))
-	mustStep(t, c)
-	want(t, a.Change(), set(0))
-	want(t, b.Change(), set(0))
-	must(t, edges.Insert(fact{3, 0}))
-	mustStep(t, c)
-	want(t, a.Change(), opposite(set(0)))
-	want(t, b.Change(), opposite(set(0)))
+	require.NoError(t, c.Build())
+	require.NoError(t, edges.Insert(chain(0, 3)...))
+	require.NoError(t, c.Step(t.Context(), enough, ""))
+	require.Equal(t, set(0), a.Change())
+	require.Equal(t, set(0), b.Change())
+	require.NoError(t, edges.Insert(fact{3, 0}))
+	require.NoError(t, c.Step(t.Context(), enough, ""))
+	require.Equal(t, opposite(set(0)), a.Change())
+	require.Equal(t, opposite(set(0)), b.Change())
 }
 
-func TestR11LoopThatNegatesItself(t *testing.T) { // feldera
+func Test_U_R11_LoopThatNegatesItself(t *testing.T) { // feldera
 	type version struct{ entity, n int }
 	entity := func(v version) int { return v.entity }
 	c := dbsp.NewCircuit()
@@ -279,82 +267,76 @@ func TestR11LoopThatNegatesItself(t *testing.T) { // feldera
 		state.Define(dbsp.Plus(created, moved, stays))
 		return state.Result()
 	}), "state")
-	mustBuild(t, c)
-	must(t, actions.Insert(version{1, 0}, version{1, 1}, version{1, 2}))
-	mustStep(t, c)
-	want(t, out.Change(), set(version{1, 2}))
-	must(t, actions.Delete(version{1, 1}))
-	mustStep(t, c)
-	want(t, out.Change(), dbsp.ZSet[version]{{1, 2}: -1, {1, 0}: 1})
+	require.NoError(t, c.Build())
+	require.NoError(t, actions.Insert(version{1, 0}, version{1, 1}, version{1, 2}))
+	require.NoError(t, c.Step(t.Context(), enough, ""))
+	require.Equal(t, set(version{1, 2}), out.Change())
+	require.NoError(t, actions.Delete(version{1, 1}))
+	require.NoError(t, c.Step(t.Context(), enough, ""))
+	require.Equal(t, dbsp.ZSet[version]{{1, 2}: -1, {1, 0}: 1}, out.Change())
 }
 
-func TestR12TwoLoopsSideBySide(t *testing.T) { // feldera, issue 4168
+func Test_U_R12_TwoLoopsSideBySide(t *testing.T) { // feldera, issue 4168
 	c := dbsp.NewCircuit()
 	edges := dbsp.NewSetInput[fact](c, "edges")
 	a, b := dbsp.NewOutput(closureOf(edges.Stream), "a"), dbsp.NewOutput(closureOf(edges.Stream), "b")
-	mustBuild(t, c)
+	require.NoError(t, c.Build())
 	size := 0
 	for i, s := range eight {
-		must(t, edges.Insert(s.insert...))
-		must(t, edges.Delete(s.remove...))
-		mustStep(t, c)
-		want(t, a.Change(), b.Change())
+		require.NoError(t, edges.Insert(s.insert...))
+		require.NoError(t, edges.Delete(s.remove...))
+		require.NoError(t, c.Step(t.Context(), enough, ""))
+		require.Equal(t, b.Change(), a.Change())
 		for _, w := range a.Change() {
 			size += int(w)
 		}
-		if size != s.size {
-			t.Fatalf("step %d: %d pairs, want %d", i+1, size, s.size)
-		}
+		require.Equal(t, s.size, size, "step %d", i+1)
 	}
 }
 
-func TestR13NothingChanges(t *testing.T) { // pydbsp
+func Test_U_R13_NothingChanges(t *testing.T) { // pydbsp
 	g := newGraph(t, closureOf)
 	g.step(t, chain(0, 3), nil)
 	for range 40 {
-		want(t, g.step(t, nil, nil), nil)
-		if n := g.Stats(); n != (dbsp.Stats{}) {
-			t.Fatalf("worked for nothing: %+v", n)
-		}
+		require.Empty(t, g.step(t, nil, nil))
+		require.Zero(t, g.Stats(), "worked for nothing")
 	}
-	want(t, g.step(t, []fact{{3, 4}}, nil), set(fact{0, 4}, fact{1, 4}, fact{2, 4}, fact{3, 4}))
+	require.Equal(t, set(fact{0, 4}, fact{1, 4}, fact{2, 4}, fact{3, 4}), g.step(t, []fact{{3, 4}}, nil))
 }
 
-func TestE5EdgeToItself(t *testing.T) { // ddflow-go, own
+func Test_U_E5_EdgeToItself(t *testing.T) { // ddflow-go, own
 	g := newGraph(t, closureOf)
-	want(t, g.step(t, []fact{{1, 1}}, nil), set(fact{1, 1}))
-	want(t, g.step(t, []fact{{1, 2}}, nil), set(fact{1, 2}))
-	want(t, g.step(t, nil, []fact{{1, 1}}), opposite(set(fact{1, 1})))
+	require.Equal(t, set(fact{1, 1}), g.step(t, []fact{{1, 1}}, nil))
+	require.Equal(t, set(fact{1, 2}), g.step(t, []fact{{1, 2}}, nil))
+	require.Equal(t, opposite(set(fact{1, 1})), g.step(t, nil, []fact{{1, 1}}))
 }
 
-func TestE6WeightsInALoop(t *testing.T) { // paper
+func Test_U_E6_WeightsInALoop(t *testing.T) { // paper
 	c := dbsp.NewCircuit()
 	edges := dbsp.NewInput[fact](c, "edges")
 	out := dbsp.NewOutput(closureOf(edges.Stream), "out")
-	mustBuild(t, c)
+	require.NoError(t, c.Build())
 	total := dbsp.ZSet[fact]{}
 	for i, s := range eight {
 		for _, e := range s.insert {
-			must(t, edges.Add(e, 2))
+			require.NoError(t, edges.Add(e, 2))
 		}
 		for _, e := range s.remove {
-			must(t, edges.Add(e, -2))
+			require.NoError(t, edges.Add(e, -2))
 		}
-		mustStep(t, c)
-		must(t, total.AddAll(out.Change()))
-		if len(total) != s.size {
-			t.Fatalf("step %d: %d pairs, want %d", i+1, len(total), s.size)
-		}
+		require.NoError(t, c.Step(t.Context(), enough, ""))
+		require.NoError(t, total.AddAll(out.Change()))
+		require.Len(t, total, s.size, "step %d", i+1)
 	}
 }
 
-func TestE7Grouping(t *testing.T) { // pydbsp
+func Test_U_E7_Grouping(t *testing.T) { // pydbsp
 	split, whole := newGraph(t, closureOf), newGraph(t, closureOf)
 	present := map[fact]bool{}
 	for _, s := range eight {
 		split.step(t, s.insert, s.remove)
-		must(t, whole.edges.Insert(s.insert...))
-		must(t, whole.edges.Delete(s.remove...))
+		require.NoError(t, whole.edges.Insert(s.insert...))
+		require.NoError(t, whole.edges.Delete(s.remove...))
 		for _, e := range s.insert {
 			present[e] = true
 		}
@@ -363,7 +345,7 @@ func TestE7Grouping(t *testing.T) { // pydbsp
 		}
 	}
 	whole.step(t, nil, nil)
-	want(t, whole.total, split.total)
+	require.Equal(t, split.total, whole.total)
 
 	list := slices.Collect(maps.Keys(present))
 	for range 5 {
@@ -372,37 +354,32 @@ func TestE7Grouping(t *testing.T) { // pydbsp
 		for _, e := range list {
 			g.step(t, []fact{e}, nil)
 		}
-		want(t, g.total, split.total)
+		require.Equal(t, split.total, g.total)
 	}
 }
 
-func TestE8OneKey(t *testing.T) { // own
+func Test_U_E8_OneKey(t *testing.T) { // own
 	c := dbsp.NewCircuit()
 	a, b := dbsp.NewInput[int](c, "a"), dbsp.NewInput[int](c, "b")
 	one := func(int) int { return 0 }
 	out := dbsp.NewOutput(dbsp.Join(a.Stream, b.Stream, one, one, func(x, y int) fact { return fact{x, y} }), "out")
-	mustBuild(t, c)
+	require.NoError(t, c.Build())
 	for i := range 300 {
-		must(t, a.Add(i, 1))
-		must(t, b.Add(i, 1))
+		require.NoError(t, a.Add(i, 1))
+		require.NoError(t, b.Add(i, 1))
 	}
-	refused(t, c.Step(context.Background(), 90_000, ""), dbsp.ErrBudget)
-	mustStep(t, c)
-	if n := len(out.Change()); n != 90_000 {
-		t.Fatalf("%d pairs", n)
-	}
-	if n := c.Stats().Visited; n != 90_600 {
-		t.Fatalf("%d records visited, want 300 on each side and 90,000 pairs", n)
-	}
+	require.ErrorIs(t, c.Step(t.Context(), 90_000, ""), dbsp.ErrBudget)
+	require.NoError(t, c.Step(t.Context(), enough, ""))
+	require.Len(t, out.Change(), 90_000)
+	require.Equal(t, 300+300+90_000, c.Stats().Visited)
 }
 
-func TestE9DeepLoop(t *testing.T) { // own
+func Test_U_E9_DeepLoop(t *testing.T) { // own
 	const n = 100_000
 	g := newGraph(t, func(s *dbsp.Stream[fact]) *dbsp.Stream[int] { return reachedFrom(0, s) })
 	g.step(t, chain(0, n), nil)
-	if i := g.Stats().Iterations; len(g.total) != n+1 || i != n+1 {
-		t.Fatalf("%d nodes in %d iterations", len(g.total), i)
-	}
+	require.Len(t, g.total, n+1)
+	require.Equal(t, n+1, g.Stats().Iterations)
 }
 
 // fan is a chain of n nodes from 1, which all point to node 0.
@@ -414,15 +391,13 @@ func fan(n int) []fact {
 	return edges
 }
 
-func TestE15LongHistory(t *testing.T) { // own
+func Test_U_E15_LongHistory(t *testing.T) { // own
 	visited := func(n int) int {
 		g := newGraph(t, func(s *dbsp.Stream[fact]) *dbsp.Stream[int] { return reachedFrom(1, s) })
 		g.step(t, fan(n), nil)
-		want(t, g.step(t, nil, []fact{{1, 0}}), nil)
+		require.Empty(t, g.step(t, nil, []fact{{1, 0}}))
 		return g.Stats().Visited
 	}
 	// The time is measured by BenchmarkLongHistory.
-	if a, b := visited(1000), visited(2000); b > 2*a+10 {
-		t.Fatalf("%d records visited for 1,000 nodes, %d for 2,000", a, b)
-	}
+	require.LessOrEqual(t, visited(2000), 2*visited(1000)+10)
 }

@@ -2,19 +2,19 @@ package dbsp_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/gob"
 	"errors"
 	"io"
-	"maps"
 	"math"
 	"slices"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/cvewatcher/go-dbsp"
 )
 
-func TestV1BudgetIsExact(t *testing.T) { // own
+func Test_U_V1_BudgetIsExact(t *testing.T) { // own
 	middle := fact{100, 101}
 	g := newGraph(t, closureOf)
 	g.step(t, chain(0, 200), nil)
@@ -23,20 +23,14 @@ func TestV1BudgetIsExact(t *testing.T) { // own
 	g.step(t, []fact{middle}, nil)
 
 	before := snapshot(t, g.Circuit)
-	must(t, g.edges.Delete(middle))
-	refused(t, g.Step(context.Background(), visited-1, ""), dbsp.ErrBudget)
-	if !maps.Equal(snapshot(t, g.Circuit), before) {
-		t.Fatal("the state moved")
-	}
-	if err := g.Step(context.Background(), visited, ""); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(g.out.Change()); n != 10_100 {
-		t.Fatalf("%d pairs change", n)
-	}
+	require.NoError(t, g.edges.Delete(middle))
+	require.ErrorIs(t, g.Step(t.Context(), visited-1, ""), dbsp.ErrBudget)
+	require.Equal(t, before, snapshot(t, g.Circuit), "the state moved")
+	require.NoError(t, g.Step(t.Context(), visited, ""))
+	require.Len(t, g.out.Change(), 10_100)
 }
 
-func TestV2EachBudget(t *testing.T) { // own
+func Test_U_V2_EachBudget(t *testing.T) { // own
 	g, reference := newGraph(t, closureOf), newGraph(t, closureOf)
 	for _, s := range eight[:3] {
 		g.step(t, s.insert, s.remove)
@@ -44,34 +38,30 @@ func TestV2EachBudget(t *testing.T) { // own
 	}
 	change := reference.step(t, eight[3].insert, nil)
 	before := snapshot(t, g.Circuit)
-	must(t, g.edges.Insert(eight[3].insert...))
+	require.NoError(t, g.edges.Insert(eight[3].insert...))
 	for budget := 1; ; budget++ {
-		err := g.Step(context.Background(), budget, "")
+		err := g.Step(t.Context(), budget, "")
 		if err == nil {
-			if budget != reference.Stats().Visited {
-				t.Fatalf("done with %d, %+v without a budget", budget, reference.Stats())
-			}
+			require.Equal(t, reference.Stats().Visited, budget)
 			break
 		}
-		refused(t, err, dbsp.ErrBudget)
-		if !maps.Equal(snapshot(t, g.Circuit), before) {
-			t.Fatalf("budget %d: the state moved", budget)
-		}
+		require.ErrorIs(t, err, dbsp.ErrBudget)
+		require.Equal(t, before, snapshot(t, g.Circuit), "budget %d: the state moved", budget)
 	}
-	want(t, g.out.Change(), change)
+	require.Equal(t, change, g.out.Change())
 }
 
-func TestV3RefusedThenGoesOn(t *testing.T) { // own
+func Test_U_V3_RefusedThenGoesOn(t *testing.T) { // own
 	g := newGraph(t, wins)
-	want(t, g.step(t, chain(1, 3), nil), set(2))
-	must(t, g.edges.Insert(fact{3, 1}))
-	refused(t, g.Step(context.Background(), 10_000, ""), dbsp.ErrBudget)
-	want(t, g.out.Change(), set(2)) // the last step done
-	must(t, g.Discard())
-	want(t, g.step(t, []fact{{3, 4}}, nil), dbsp.ZSet[int]{1: 1, 3: 1, 2: -1})
+	require.Equal(t, set(2), g.step(t, chain(1, 3), nil))
+	require.NoError(t, g.edges.Insert(fact{3, 1}))
+	require.ErrorIs(t, g.Step(t.Context(), 10_000, ""), dbsp.ErrBudget)
+	require.Equal(t, set(2), g.out.Change()) // the last step done
+	require.NoError(t, g.Discard())
+	require.Equal(t, dbsp.ZSet[int]{1: 1, 3: 1, 2: -1}, g.step(t, []fact{{3, 4}}, nil))
 }
 
-func TestV4PanicThenGoesOn(t *testing.T) { // feldera, own
+func Test_U_V4_PanicThenGoesOn(t *testing.T) { // feldera, own
 	calls := 0
 	c := dbsp.NewCircuit()
 	in := dbsp.NewSetInput[int](c, "in")
@@ -81,33 +71,27 @@ func TestV4PanicThenGoesOn(t *testing.T) { // feldera, own
 		}
 		return -x
 	})), "out")
-	mustBuild(t, c)
-	must(t, in.Insert(1, 2, 3, 4))
-	if v := panics(t, func() { _ = c.Step(context.Background(), enough, "") }); v != "third" {
-		t.Fatalf("the panic became %v", v)
-	}
-	if n := entries(t, c); n != 0 {
-		t.Fatalf("%d entries kept", n)
-	}
-	mustStep(t, c)
-	want(t, out.Change(), set(-1, -2, -3, -4))
+	require.NoError(t, c.Build())
+	require.NoError(t, in.Insert(1, 2, 3, 4))
+	require.PanicsWithValue(t, "third", func() { _ = c.Step(t.Context(), enough, "") })
+	require.Zero(t, entries(t, c))
+	require.NoError(t, c.Step(t.Context(), enough, ""))
+	require.Equal(t, set(-1, -2, -3, -4), out.Change())
 }
 
-func TestV5OverflowAtTheEnd(t *testing.T) { // own
+func Test_U_V5_OverflowAtTheEnd(t *testing.T) { // own
 	c := dbsp.NewCircuit()
 	in := dbsp.NewInput[int](c, "in")
 	pairs := dbsp.Join(dbsp.Distinct(in.Stream), in.Stream, func(int) int { return 0 }, func(int) int { return 0 },
 		func(x, _ int) int { return x })
 	dbsp.NewOutput(dbsp.Integrate(pairs).Named("last"), "out")
-	mustBuild(t, c)
-	must(t, in.Add(1, math.MaxInt64))
-	mustStep(t, c)
+	require.NoError(t, c.Build())
+	require.NoError(t, in.Add(1, math.MaxInt64))
+	require.NoError(t, c.Step(t.Context(), enough, ""))
 	before := snapshot(t, c)
-	must(t, in.Add(2, 1))
-	refused(t, c.Step(context.Background(), enough, ""), dbsp.ErrOverflow)
-	if !maps.Equal(snapshot(t, c), before) {
-		t.Fatal("the state moved")
-	}
+	require.NoError(t, in.Add(2, 1))
+	require.ErrorIs(t, c.Step(t.Context(), enough, ""), dbsp.ErrOverflow)
+	require.Equal(t, before, snapshot(t, c), "the state moved")
 }
 
 // save writes a state as a caller would.
@@ -117,11 +101,9 @@ func save(t *testing.T, c *dbsp.Circuit) *bytes.Buffer {
 	var file bytes.Buffer
 	enc := gob.NewEncoder(&file)
 	s, err := c.State()
-	must(t, err)
-	must(t, enc.Encode(s))
-	if err := c.Save(func(e dbsp.Entry) error { return enc.Encode(e) }); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, enc.Encode(s))
+	require.NoError(t, c.Save(func(e dbsp.Entry) error { return enc.Encode(e) }))
 	return &file
 }
 
@@ -137,36 +119,32 @@ func load(c *dbsp.Circuit, file io.Reader) error {
 	})
 }
 
-func TestV6Halfway(t *testing.T) { // feldera
+func Test_U_V6_Halfway(t *testing.T) { // feldera
 	g := newGraph(t, closureOf)
 	for _, s := range eight[:4] {
 		g.step(t, s.insert, s.remove)
 	}
 	restored := newGraph(t, closureOf)
-	if err := load(restored.Circuit, save(t, g.Circuit)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, load(restored.Circuit, save(t, g.Circuit)))
 	for _, s := range eight[4:] {
-		want(t, restored.step(t, s.insert, s.remove), g.step(t, s.insert, s.remove))
+		require.Equal(t, g.step(t, s.insert, s.remove), restored.step(t, s.insert, s.remove))
 	}
 }
 
-func TestV7TwoWaysToOneState(t *testing.T) { // own
+func Test_U_V7_TwoWaysToOneState(t *testing.T) { // own
 	a, b := newGraph(t, closureOf), newGraph(t, closureOf)
 	a.step(t, chain(0, 5), nil)
 	b.step(t, append(chain(0, 6), fact{5, 0}, fact{2, 2}), nil)
 	b.step(t, nil, []fact{{5, 0}})
 	b.step(t, nil, []fact{{5, 6}, {2, 2}})
-	if x, y := snapshot(t, a.Circuit), snapshot(t, b.Circuit); !maps.Equal(x, y) {
-		t.Fatalf("%v and %v", x, y)
-	}
+	require.Equal(t, snapshot(t, a.Circuit), snapshot(t, b.Circuit))
 }
 
-func TestV8StateOfAnother(t *testing.T) { // feldera, own
+func Test_U_V8_StateOfAnother(t *testing.T) { // feldera, own
 	g := newGraph(t, closureOf)
 	g.step(t, chain(0, 3), nil)
 	state, err := g.State()
-	must(t, err)
+	require.NoError(t, err)
 	saved := snapshot(t, g.Circuit)
 
 	for name, query := range map[string]func(*dbsp.Stream[fact]) *dbsp.Stream[fact]{
@@ -178,10 +156,8 @@ func TestV8StateOfAnother(t *testing.T) { // feldera, own
 			other := newGraph(t, query)
 			other.step(t, chain(7, 9), nil)
 			before := snapshot(t, other.Circuit)
-			refused(t, other.Load(state, reader(saved)), dbsp.ErrState)
-			if !maps.Equal(snapshot(t, other.Circuit), before) {
-				t.Fatal("the state moved")
-			}
+			require.ErrorIs(t, other.Load(state, reader(saved)), dbsp.ErrState)
+			require.Equal(t, before, snapshot(t, other.Circuit), "the state moved")
 		})
 	}
 
@@ -208,29 +184,27 @@ func TestV8StateOfAnother(t *testing.T) { // feldera, own
 		"error of reading": {func() (dbsp.Entry, error) { return dbsp.Entry{}, broken }, broken},
 	} {
 		t.Run(name, func(t *testing.T) {
-			refused(t, g.Load(state, x.read), x.kind)
-			if !maps.Equal(snapshot(t, g.Circuit), saved) {
-				t.Fatal("the state moved")
-			}
+			require.ErrorIs(t, g.Load(state, x.read), x.kind)
+			require.Equal(t, saved, snapshot(t, g.Circuit), "the state moved")
 		})
 	}
-	panics(t, func() { _ = g.Load(state, func() (dbsp.Entry, error) { panic("mine") }) })
-	refused(t, g.Save(func(dbsp.Entry) error { return broken }), broken)
-	want(t, g.step(t, []fact{{3, 4}}, nil), set(fact{0, 4}, fact{1, 4}, fact{2, 4}, fact{3, 4}))
+	require.Panics(t, func() { _ = g.Load(state, func() (dbsp.Entry, error) { panic("mine") }) })
+	require.ErrorIs(t, g.Save(func(dbsp.Entry) error { return broken }), broken)
+	require.Equal(t, set(fact{0, 4}, fact{1, 4}, fact{2, 4}, fact{3, 4}), g.step(t, []fact{{3, 4}}, nil))
 }
 
-func TestV8NotItself(t *testing.T) { // own
+func Test_U_V8_NotItself(t *testing.T) { // own
 	c := dbsp.NewCircuit()
 	in := dbsp.NewSetInput[float64](c, "in")
 	key := func(x float64) float64 { return 0 * x } // NaN for an infinity
 	dbsp.Join(in.Stream, in.Stream, key, key, func(x, _ float64) float64 { return x })
-	mustBuild(t, c)
+	require.NoError(t, c.Build())
 	s, err := c.State()
-	must(t, err)
+	require.NoError(t, err)
 	s.Entries = 1
 	for operator, record := range []float64{math.NaN(), math.Inf(1)} {
 		sent := false
-		refused(t, c.Load(s, func() (dbsp.Entry, error) {
+		require.ErrorIs(t, c.Load(s, func() (dbsp.Entry, error) {
 			if sent {
 				return dbsp.Entry{}, io.EOF
 			}
@@ -240,17 +214,15 @@ func TestV8NotItself(t *testing.T) { // own
 	}
 }
 
-func TestV9Replay(t *testing.T) { // own
+func Test_U_V9_Replay(t *testing.T) { // own
 	marks := []string{"1", "2", "3", "4", "5", "6", "7"}
 	g := newGraph(t, closureOf)
 	var file *bytes.Buffer
 	var later []dbsp.ZSet[fact]
 	for i, mark := range marks {
-		must(t, g.edges.Insert(eight[i].insert...))
-		must(t, g.edges.Delete(eight[i].remove...))
-		if err := g.Step(context.Background(), enough, mark); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, g.edges.Insert(eight[i].insert...))
+		require.NoError(t, g.edges.Delete(eight[i].remove...))
+		require.NoError(t, g.Step(t.Context(), enough, mark))
 		if mark == "4" {
 			file = save(t, g.Circuit)
 		} else if file != nil {
@@ -258,64 +230,51 @@ func TestV9Replay(t *testing.T) { // own
 		}
 	}
 
-	must(t, g.edges.Insert(fact{9, 9})) // waits, and goes with the state that it was meant for
-	if err := load(g.Circuit, file); err != nil {
-		t.Fatal(err)
-	}
-	if g.Mark() != "4" {
-		t.Fatalf("loaded at mark %q", g.Mark())
-	}
-	want(t, g.out.Change(), nil)
+	require.NoError(t, g.edges.Insert(fact{9, 9})) // waits, and goes with the state that it was meant for
+	require.NoError(t, load(g.Circuit, file))
+	require.Equal(t, "4", g.Mark())
+	require.Empty(t, g.out.Change())
 	for i, mark := range marks[4:] {
-		must(t, g.edges.Insert(eight[i+4].insert...))
-		must(t, g.edges.Delete(eight[i+4].remove...))
-		if err := g.Step(context.Background(), enough, mark); err != nil {
-			t.Fatal(err)
-		}
-		want(t, g.out.Change(), later[i])
-		if g.Mark() != mark {
-			t.Fatalf("got mark %q, want %q", g.Mark(), mark)
-		}
+		require.NoError(t, g.edges.Insert(eight[i+4].insert...))
+		require.NoError(t, g.edges.Delete(eight[i+4].remove...))
+		require.NoError(t, g.Step(t.Context(), enough, mark))
+		require.Equal(t, later[i], g.out.Change())
+		require.Equal(t, mark, g.Mark())
 	}
 }
 
-func TestV10WholeSet(t *testing.T) { // own
+func Test_U_V10_WholeSet(t *testing.T) { // own
 	c := dbsp.NewCircuit()
 	in := dbsp.NewSetInput[string](c, "in")
 	out := dbsp.NewOutput(in.Stream, "out")
-	mustBuild(t, c)
-	must(t, in.Insert("a", "b"))
-	mustStep(t, c)
-	must(t, in.Insert("z")) // replaced as well, though it only waits
-	must(t, in.Replace(slices.Values([]string{"b", "c", "c"})))
-	mustStep(t, c)
-	want(t, out.Change(), dbsp.ZSet[string]{"a": -1, "c": 1})
-	if n := c.Stats().Visited; n != 4 {
-		t.Fatalf("%d records visited, want a and c, read and given", n)
-	}
+	require.NoError(t, c.Build())
+	require.NoError(t, in.Insert("a", "b"))
+	require.NoError(t, c.Step(t.Context(), enough, ""))
+	require.NoError(t, in.Insert("z")) // replaced as well, though it only waits
+	require.NoError(t, in.Replace(slices.Values([]string{"b", "c", "c"})))
+	require.NoError(t, c.Step(t.Context(), enough, ""))
+	require.Equal(t, dbsp.ZSet[string]{"a": -1, "c": 1}, out.Change())
+	require.Equal(t, 4, c.Stats().Visited, "a and c, read and given")
 }
 
-func TestV11SameOrEmptySet(t *testing.T) { // own
+func Test_U_V11_SameOrEmptySet(t *testing.T) { // own
 	g := newGraph(t, closureOf)
 	edges := chain(0, 4)
 	g.step(t, edges, nil)
 	for range 2 {
-		must(t, g.edges.Replace(slices.Values(edges)))
-		want(t, g.step(t, nil, nil), nil)
-		if n := g.Stats().Visited; n != 0 {
-			t.Fatalf("%d records visited for nothing", n)
-		}
+		require.NoError(t, g.edges.Replace(slices.Values(edges)))
+		require.Empty(t, g.step(t, nil, nil))
+		require.Zero(t, g.Stats().Visited)
 	}
-	must(t, g.edges.Replace(slices.Values([]fact(nil))))
+	require.NoError(t, g.edges.Replace(slices.Values([]fact(nil))))
 	g.step(t, nil, nil)
-	if n := entries(t, g.Circuit); len(g.total) != 0 || n != 0 {
-		t.Fatalf("%d pairs and %d entries are left", len(g.total), n)
-	}
+	require.Empty(t, g.total)
+	require.Zero(t, entries(t, g.Circuit))
 }
 
-// Q3: Go visits its maps in another order each time. The work and the results
-// must not depend on it.
-func TestSameWorkEachTime(t *testing.T) {
+// Requirement Q3 of the README. Go visits its maps in another order each time: the work
+// and the results must not depend on it.
+func Test_U_SameWorkEachTime(t *testing.T) {
 	var first []dbsp.Stats
 	for run := range 20 {
 		var all []dbsp.Stats
@@ -330,8 +289,7 @@ func TestSameWorkEachTime(t *testing.T) {
 		}
 		if run == 0 {
 			first = all
-		} else if !slices.Equal(all, first) {
-			t.Fatalf("run %d: %v, then %v", run, first, all)
 		}
+		require.Equal(t, first, all, "run %d", run)
 	}
 }

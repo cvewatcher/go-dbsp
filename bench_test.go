@@ -1,10 +1,11 @@
 package dbsp_test
 
 import (
-	"context"
 	"fmt"
 	"math/rand/v2"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/cvewatcher/go-dbsp"
 )
@@ -48,26 +49,26 @@ func BenchmarkClosure(b *testing.B) {
 			for len(present) < x.edges {
 				present = append(present, draw())
 			}
-			must(b, g.edges.Insert(present...))
-			mustStep(b, g.Circuit)
+			require.NoError(b, g.edges.Insert(present...))
+			require.NoError(b, g.Step(b.Context(), enough, ""))
 
 			b.ReportAllocs()
 			for i := 0; b.Loop(); i++ {
 				if x.line { // cut in the middle, then repaired
 					if middle := present[100]; i%2 == 0 {
-						must(b, g.edges.Delete(middle))
+						require.NoError(b, g.edges.Delete(middle))
 					} else {
-						must(b, g.edges.Insert(middle))
+						require.NoError(b, g.edges.Insert(middle))
 					}
 				}
 				for range x.batch {
 					n := r.IntN(len(present))
-					must(b, g.edges.Delete(present[n]))
+					require.NoError(b, g.edges.Delete(present[n]))
 					delete(known, present[n])
 					present[n] = draw()
-					must(b, g.edges.Insert(present[n]))
+					require.NoError(b, g.edges.Insert(present[n]))
 				}
-				mustStep(b, g.Circuit)
+				require.NoError(b, g.Step(b.Context(), enough, ""))
 			}
 		})
 	}
@@ -78,15 +79,15 @@ func BenchmarkLongHistory(b *testing.B) {
 	for _, n := range []int{1_000, 4_000, 16_000} {
 		b.Run(fmt.Sprintf("retracted/%d", n), func(b *testing.B) {
 			g := newGraph(b, func(s *dbsp.Stream[fact]) *dbsp.Stream[int] { return reachedFrom(1, s) })
-			must(b, g.edges.Insert(fan(n)...))
-			mustStep(b, g.Circuit)
+			require.NoError(b, g.edges.Insert(fan(n)...))
+			require.NoError(b, g.Step(b.Context(), enough, ""))
 			for i := 0; b.Loop(); i++ {
 				if i%2 == 0 {
-					must(b, g.edges.Delete(fact{1, 0}))
+					require.NoError(b, g.edges.Delete(fact{1, 0}))
 				} else {
-					must(b, g.edges.Insert(fact{1, 0}))
+					require.NoError(b, g.edges.Insert(fact{1, 0}))
 				}
-				mustStep(b, g.Circuit)
+				require.NoError(b, g.Step(b.Context(), enough, ""))
 			}
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(n), "ns/node")
 		})
@@ -94,11 +95,9 @@ func BenchmarkLongHistory(b *testing.B) {
 		b.Run(fmt.Sprintf("refused/%d", n), func(b *testing.B) {
 			g := newGraph(b, wins)
 			for b.Loop() {
-				must(b, g.edges.Insert(fact{1, 1}))
-				if err := g.Step(context.Background(), 16*n, ""); err == nil {
-					b.Fatal("settled")
-				}
-				must(b, g.Discard())
+				require.NoError(b, g.edges.Insert(fact{1, 1}))
+				require.ErrorIs(b, g.Step(b.Context(), 16*n, ""), dbsp.ErrBudget)
+				require.NoError(b, g.Discard())
 			}
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(n), "ns/node")
 		})
@@ -112,14 +111,14 @@ func BenchmarkJoinLoad(b *testing.B) {
 		c := dbsp.NewCircuit()
 		orders, customers := dbsp.NewInput[fact](c, "orders"), dbsp.NewInput[fact](c, "customers")
 		dbsp.NewOutput(dbsp.Join(orders.Stream, customers.Stream, byB, byA, compose), "out")
-		mustBuild(b, c)
+		require.NoError(b, c.Build())
 		for i := range n {
-			must(b, orders.Add(fact{i, i % 1000}, 1))
+			require.NoError(b, orders.Add(fact{i, i % 1000}, 1))
 		}
 		for i := range 1000 {
-			must(b, customers.Add(fact{i, i}, 1))
+			require.NoError(b, customers.Add(fact{i, i}, 1))
 		}
-		mustStep(b, c)
+		require.NoError(b, c.Step(b.Context(), enough, ""))
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/n, "ns/record")
 }
@@ -146,7 +145,7 @@ func benchmarkRecords[N comparable](b *testing.B, name func(int) N) {
 		return path.Result()
 	})
 	dbsp.NewOutput(dbsp.Reduce(paths, from, dbsp.Count[edge]), "reached")
-	mustBuild(b, c)
+	require.NoError(b, c.Build())
 
 	r := rand.New(rand.NewPCG(1, 1))
 	draw := func() edge { return edge{name(r.IntN(2000)), name(r.IntN(2000))} }
@@ -154,20 +153,20 @@ func benchmarkRecords[N comparable](b *testing.B, name func(int) N) {
 	for range 1800 {
 		present = append(present, draw())
 	}
-	must(b, edges.Insert(present...))
+	require.NoError(b, edges.Insert(present...))
 	for i := range 100 {
-		must(b, denied.Insert(name(i*7)))
+		require.NoError(b, denied.Insert(name(i*7)))
 	}
-	mustStep(b, c)
+	require.NoError(b, c.Step(b.Context(), enough, ""))
 
 	b.ReportAllocs()
 	for b.Loop() {
 		for range 50 {
 			n := r.IntN(len(present))
-			must(b, edges.Delete(present[n]))
+			require.NoError(b, edges.Delete(present[n]))
 			present[n] = draw()
-			must(b, edges.Insert(present[n]))
+			require.NoError(b, edges.Insert(present[n]))
 		}
-		mustStep(b, c)
+		require.NoError(b, c.Step(b.Context(), enough, ""))
 	}
 }

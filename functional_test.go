@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // The faults are planted one at a time in a copy of the module. A fuzz function
@@ -75,61 +77,51 @@ var faults = []struct{ what, file, old, new, target string }{
 // Case X1: a join of streams whose keys have different types does not compile.
 func TestX1TypesOfKeys(t *testing.T) {
 	out, err := exec.Command("go", "vet", "./testdata/mistyped").CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "type func(int) string") {
-		t.Fatalf("got %v: %s", err, out)
-	}
+	require.Error(t, err)
+	require.Contains(t, string(out), "type func(int) string")
 }
 
 func TestPlantedFaults(t *testing.T) {
 	files := []string{"go.mod"}
 	for _, pattern := range []string{"*.go", "internal/oracle/*.go"} {
 		matches, err := filepath.Glob(pattern)
-		must(t, err)
+		require.NoError(t, err)
 		files = append(files, matches...)
 	}
 	for _, f := range faults {
 		t.Run(strings.ReplaceAll(f.what, " ", "_"), func(t *testing.T) {
 			dir := t.TempDir()
-			must(t, os.MkdirAll(filepath.Join(dir, "internal", "oracle"), 0o700))
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "internal", "oracle"), 0o700))
 			for _, name := range files {
 				b, err := os.ReadFile(name)
-				must(t, err)
+				require.NoError(t, err)
 				s := string(b)
 				if name == f.file {
-					if strings.Count(s, f.old) != 1 {
-						t.Fatalf("%q is not once in %s: adapt this fault to the code", f.old, name)
-					}
+					require.Equal(t, 1, strings.Count(s, f.old), "%q is not once in %s: adapt this fault to the code", f.old, name)
 					s = strings.Replace(s, f.old, f.new, 1)
 				}
-				must(t, os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600))
 			}
 
 			if strings.HasPrefix(f.target, "Test") { // out of reach of the small programs of the fuzz functions
 				run := exec.Command("go", "test", "-timeout", "1m", "-run", "^"+f.target+"$", ".")
 				run.Dir = dir
-				if out, err := run.CombinedOutput(); err == nil || !strings.Contains(string(out), "--- FAIL: "+f.target) {
-					t.Fatalf("%s does not find it: %s", f.target, out)
-				}
+				out, err := run.CombinedOutput()
+				require.Error(t, err, "%s does not find it", f.target)
+				require.Contains(t, string(out), "--- FAIL: "+f.target)
 				return
 			}
 			build := exec.Command("go", "test", "-c", "-o", os.DevNull, "./internal/oracle")
 			build.Dir = dir
-			if out, err := build.CombinedOutput(); err != nil {
-				t.Fatalf("the fault does not compile: %s", out)
-			}
+			out, err := build.CombinedOutput()
+			require.NoError(t, err, "the fault does not compile: %s", out)
 			start := time.Now()
 			fuzz := exec.Command("go", "test", "-run", "^$", "-fuzz", "^"+f.target+"$", "-fuzztime", "40s", "./internal/oracle", "-test.fuzzcachedir", t.TempDir())
 			fuzz.Dir = dir
-			out, err := fuzz.CombinedOutput()
-			if !strings.Contains(string(out), "fuzz: elapsed") {
-				t.Fatalf("%s did not run: %s", f.target, out)
-			}
-			if err == nil {
-				t.Fatalf("%s does not find it", f.target)
-			}
-			if !strings.Contains(string(out), "--- FAIL: "+f.target) {
-				t.Fatalf("failed for another reason: %s", out)
-			}
+			out, err = fuzz.CombinedOutput()
+			require.Contains(t, string(out), "fuzz: elapsed", "%s did not run", f.target)
+			require.Error(t, err, "%s does not find it", f.target)
+			require.Contains(t, string(out), "--- FAIL: "+f.target)
 			t.Logf("found by %s in %v", f.target, time.Since(start).Round(time.Millisecond))
 		})
 	}

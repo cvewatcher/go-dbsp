@@ -7,17 +7,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/cvewatcher/go-dbsp"
 )
 
-// Case R14: an attacker acts as principals, round by round. A move lets one that
-// it holds act as another. A principal may be lost at a round, a move may be
-// abstained from, and a move may trigger the loss of a principal at the next
-// round. The rules have negations and are not monotonic: more moves may give the
-// attacker less.
+// Case R14, a more complex example than the others: an attack graph.
 //
-// Rules and answers come from the doctoral manuscript of L. Tesson, Section
-// 4.7.4, Tables 6.3 and 6.6.
+// An attacker acts as principals, round by round. A move lets one that it holds act
+// as another. A principal may be lost at a round, a move may be abstained from, and
+// a move may trigger the loss of a principal at the next round. The rules have
+// negations and are not monotonic: more moves may give the attacker less.
 
 type (
 	principal string
@@ -83,11 +83,11 @@ func newAttack(t testing.TB, rounds int) *attack {
 			name, func(x trigger) string { return x.move }, func(_ move, x trigger) principal { return x.who })
 		acts = dbsp.Distinct(dbsp.Plus(held, dbsp.Map(fired, func(m move) principal { return m.to })))
 	}
-	mustBuild(t, c)
+	require.NoError(t, c.Build())
 	return a
 }
 
-func TestR14Attacker(t *testing.T) { // manuscript
+func Test_U_R14_Attacker(t *testing.T) { // own
 	common := []move{{"sat", "cm0", "sa"}, {"adm", "cm0", "padm"}, {"new", "sa", "pnew"}}
 	insider := append([]move{{"push", "ops", "cm0"}}, common...)
 	exposed := append([]move{{"api", "ops", "cm0"}}, insider...)
@@ -130,14 +130,14 @@ func TestR14Attacker(t *testing.T) { // manuscript
 	for range 50 {
 		for _, i := range r.Perm(len(cases)) {
 			x := cases[i]
-			must(t, a.entries.Replace(slices.Values([]principal{x.entry})))
-			must(t, a.moves.Replace(slices.Values(x.moves)))
-			must(t, a.losses.Replace(slices.Values(x.losses)))
-			must(t, a.triggers.Replace(slices.Values(x.triggers)))
-			must(t, a.abstentions.Replace(slices.Values(x.abstentions)))
-			mustStep(t, a.circuit)
+			require.NoError(t, a.entries.Replace(slices.Values([]principal{x.entry})))
+			require.NoError(t, a.moves.Replace(slices.Values(x.moves)))
+			require.NoError(t, a.losses.Replace(slices.Values(x.losses)))
+			require.NoError(t, a.triggers.Replace(slices.Values(x.triggers)))
+			require.NoError(t, a.abstentions.Replace(slices.Values(x.abstentions)))
+			require.NoError(t, a.circuit.Step(t.Context(), enough, ""))
 			for j, out := range a.acts {
-				must(t, acts[j].AddAll(out.Change()))
+				require.NoError(t, acts[j].AddAll(out.Change()))
 			}
 			var first []string
 			for _, p := range []principal{"cm0", "sa", "padm", "pnew"} {
@@ -149,9 +149,7 @@ func TestR14Attacker(t *testing.T) { // manuscript
 				}
 				first = append(first, round)
 			}
-			if got := strings.Join(first, " "); got != x.first {
-				t.Fatalf("%s: got %s, want %s", x.name, got, x.first)
-			}
+			require.Equal(t, x.first, strings.Join(first, " "), x.name)
 		}
 	}
 }
