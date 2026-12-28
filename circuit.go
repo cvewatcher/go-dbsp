@@ -14,6 +14,7 @@ type Circuit struct {
 	err   error     // the first fault of the construction
 	loop  *LoopBody // being built, if any
 	parts string    // the operator being built out of others, if any
+	part  string    // see Part
 	seed  maphash.Seed
 
 	nodes  []*node  // all of them, in the order of their construction
@@ -24,6 +25,7 @@ type Circuit struct {
 	touched []*node  // by the step going on
 	given   []output // that this step changes
 	taken   []output // that the last one did
+	worked  []*node  // those that have a count of the last step
 
 	ctx     context.Context
 	budget  int
@@ -49,6 +51,19 @@ type Stats struct {
 	// Visited is the number of records that the operators read or gave, i.e.
 	// the least budget with which this step succeeds.
 	Visited int
+
+	Work
+}
+
+// Work counts what joins did in a step, whose number does not depend on the computer. An
+// [AntiJoin] is a join too.
+type Work struct {
+	// Lookups is how many times a join looked for the records of a key.
+	Lookups int
+
+	// Pairs is how many pairs of records joins met. A pair counts once for the change of
+	// each of its sides, and once more when both change: 3 times at most.
+	Pairs int
 }
 
 // node is an operator, whatever the types of its records.
@@ -62,6 +77,7 @@ type node struct {
 	id      int
 	kind    string
 	name    string
+	part    string
 	record  string // type of its results
 
 	// run reads the changes of iteration i, and emits at i or later. Outside of
@@ -72,6 +88,9 @@ type node struct {
 	forget   func() // all that only concerns the step
 	traces   []memory
 	discard  func() // changes that wait, for an input
+
+	work Work // of the step going on
+	last Work // of the last step done
 
 	waits   bool // in Circuit.waiting
 	touched bool // in Circuit.touched
@@ -117,6 +136,7 @@ func attach(c *Circuit, kind string, inputs ...*node) *node {
 		loop:     c.loop,
 		id:       len(c.nodes),
 		kind:     c.parts + kind,
+		part:     c.part,
 		run:      func(int) error { return nil },
 		remember: func(int) error { return nil },
 		drop:     func(int) {},
@@ -202,7 +222,7 @@ func (c *Circuit) Step(ctx context.Context, budget int, mark string) error {
 		}
 		for _, n := range c.touched {
 			n.forget()
-			n.touched = false
+			n.touched, n.work = false, Work{}
 		}
 		c.touched, c.given = c.touched[:0], c.given[:0]
 		c.outer.clear()
@@ -224,7 +244,14 @@ func (c *Circuit) Step(ctx context.Context, budget int, mark string) error {
 }
 
 func (c *Circuit) commit(mark string) {
+	c.rest()
 	for _, n := range c.touched {
+		if n.work != (Work{}) {
+			n.last = n.work
+			c.worked = append(c.worked, n)
+			c.stats.Lookups += n.work.Lookups
+			c.stats.Pairs += n.work.Pairs
+		}
 		for _, t := range n.traces {
 			t.commit()
 		}
@@ -288,6 +315,14 @@ func (n *node) wait() {
 
 // Stats returns those of the last step that was done.
 func (c *Circuit) Stats() Stats { return c.last }
+
+// rest forgets the work of the last step.
+func (c *Circuit) rest() {
+	for _, n := range c.worked {
+		n.last = Work{}
+	}
+	c.worked = c.worked[:0]
+}
 
 // Mark returns the one of the last step that was done, or of the state loaded.
 func (c *Circuit) Mark() string { return c.mark }

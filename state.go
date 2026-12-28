@@ -23,6 +23,9 @@ type State struct {
 // Operator describes an operator, by the name given with Named if there is one.
 type Operator struct {
 	Kind, Name, Record string
+
+	// Part is the one of the circuit that it belongs to, if there are.
+	Part string `json:",omitempty"`
 }
 
 // Entry is a record that an operator remembers.
@@ -54,9 +57,41 @@ func (c *Circuit) State() (State, error) {
 func (c *Circuit) operators() []Operator {
 	list := make([]Operator, len(c.nodes))
 	for i, n := range c.nodes {
-		list[i] = Operator{n.kind, n.name, n.record}
+		list[i] = Operator{n.kind, n.name, n.record, n.part}
 	}
 	return list
+}
+
+// Part names what the next operators are for, until it is called again. This changes
+// nothing to what they do: Usage gives it back, to sum over it.
+//
+// What a join remembers of a stream belongs to the part of this stream, as others may read
+// it too.
+func (c *Circuit) Part(name string) { c.part = name }
+
+// Usage is what an operator remembers, and what it did in the last step.
+type Usage struct {
+	Operator
+
+	// Entries is the number of records that it remembers, each by iteration.
+	Entries int
+
+	Work
+}
+
+// Usage gives the one of each operator. It goes through all of them, unlike Stats.
+func (c *Circuit) Usage() ([]Usage, error) {
+	if err := c.idle(); err != nil {
+		return nil, err
+	}
+	all := make([]Usage, len(c.nodes))
+	for i, o := range c.operators() {
+		all[i] = Usage{Operator: o, Work: c.nodes[i].last}
+		for _, t := range c.nodes[i].traces {
+			all[i].Entries += t.size()
+		}
+	}
+	return all, nil
 }
 
 // Save gives each entry of the state to write, in no particular order. It stops
@@ -136,6 +171,7 @@ func (c *Circuit) Load(s State, read func() (Entry, error)) error {
 		out.clear()
 	}
 	c.taken = c.taken[:0]
+	c.rest()
 	c.mark, c.last = s.Mark, Stats{}
 	return nil
 }

@@ -34,7 +34,7 @@ func (x *Index[K, T]) here() *indexed[K, T] {
 		return at
 	}
 	n := attach(c, "index", x.stream.node)
-	n.name, n.record = x.stream.node.name, x.stream.node.record
+	n.name, n.part, n.record = x.stream.node.name, x.stream.node.part, x.stream.node.record
 	at := &indexed[K, T]{newTrace(n, x.key), x.stream, nil}
 	n.remember = func(i int) error {
 		at.recent = nil
@@ -97,6 +97,7 @@ func JoinIndexed[A, B, K, C comparable](a *Index[K, A], b *Index[K, B], merge fu
 		if err != nil {
 			return err
 		}
+		out.node.work.Lookups += da.len()
 		err = half(da, left, right, func(r A, w int64, s B, m moment) error {
 			return pair(out, i, merge(r, s), w, m)
 		})
@@ -107,12 +108,14 @@ func JoinIndexed[A, B, K, C comparable](a *Index[K, A], b *Index[K, B], merge fu
 		if err != nil {
 			return err
 		}
+		out.node.work.Lookups += db.len()
 		err = half(db, right, left, func(s B, w int64, r A, m moment) error {
 			return pair(out, i, merge(r, s), w, m)
 		})
 		if err != nil || da.len() == 0 || db.len() == 0 {
 			return err
 		}
+		out.node.work.Lookups += min(da.len(), db.len())
 		now := int32(i) // #nosec G115 -- up to lastIteration
 		if da.len() < db.len() {
 			return both(db, right, da, left.changes(i), func(s B, w int64, r A, v int64) error {
@@ -177,6 +180,7 @@ func both[T, U, K comparable](
 // pair joins a change of iteration i with a record of the other side. A pair
 // exists once both of its records do, hence at the later iteration of the two.
 func pair[C comparable](out *Stream[C], i int, r C, w int64, m moment) error {
+	out.node.work.Pairs++
 	p, err := multiply(w, m.weight)
 	if err != nil {
 		return err

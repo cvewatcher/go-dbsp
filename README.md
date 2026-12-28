@@ -68,7 +68,7 @@ The last one is the hard one. The graph had a cycle, and each of these pairs cou
 
 **Step.** You give changes to the inputs, then call a step. The outputs then hold the change of the result, and nothing else. Add it to what you had to get the whole result.
 
-**Budget.** Each step is told how many records it may visit. Beyond that, it stops with an error. `Stats` tells what the last step took, from which to choose the next budget.
+**Budget.** Each step is told how many records it may visit. Beyond that, it stops with an error. `Stats` tells what the last step took, from which to choose the next budget. It also counts the pairs that joins met and the keys that they looked for, and `Usage` tells what each operator remembers and did.
 
 **Distinct.** After a join, a record weighs as much as it has reasons to be there. `Distinct` brings this back to present or absent. The record leaves when its last reason does.
 
