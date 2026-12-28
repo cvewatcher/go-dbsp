@@ -21,7 +21,7 @@ type Points struct {
 	From, To string
 }
 
-// Address is a variable that goes through the address of an object.
+// Address is the object that a line reaches through *, with the variable on its other side.
 type Address struct {
 	Variable, Object string
 }
@@ -54,6 +54,7 @@ func main() {
 			func(a Address, h Points) Points { return Points{a.Variable, h.To} })
 		points.Define(dbsp.Plus(created, assigned, read))
 
+		// *left = right needs points twice: for the objects behind left, then for what right holds.
 		stored := dbsp.JoinIndexed(dbsp.IndexBy(stores.Stream, left), byVariable,
 			func(l Line, p Points) Address { return Address{l.Right, p.To} })
 		holds.Define(dbsp.JoinIndexed(

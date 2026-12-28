@@ -31,7 +31,7 @@ func main() {
 
 	byChallenge := func(s Solve) string { return s.Challenge }
 	values := dbsp.Reduce(solves.Stream, byChallenge, func(teams dbsp.ZSet[Solve]) (int64, bool, error) {
-		return max(100, 500-50*int64(len(teams)-1)), true, nil // a naive dynamic scoring function
+		return max(100, 500-50*int64(len(teams)-1)), true, nil
 	})
 	points := dbsp.Join(solves.Stream, values, byChallenge, func(v Value) string { return v.Key },
 		func(s Solve, v Value) Points { return Points{s.Team, s.Challenge, v.Result} })

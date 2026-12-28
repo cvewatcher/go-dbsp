@@ -1,6 +1,6 @@
 <div align="center">
-	<h1>go-dbsp</h1>
-	<p>A Golang implementation of <a href="https://doi.org/10.1007/s00778-025-00922-y">DBSP</a> from Budiu et al.</p>
+	<h1>dbsp</h1>
+	<p>Correct a result when its inputs change, instead of computing it again.</p>
 	<a href="https://pkg.go.dev/github.com/cvewatcher/go-dbsp"><img src="https://shields.io/badge/-reference-blue?logo=go&style=for-the-badge" alt="reference"></a>
 	<a href="https://coveralls.io/github/cvewatcher/go-dbsp?branch=main"><img src="https://img.shields.io/coverallsCoverage/github/cvewatcher/go-dbsp?style=for-the-badge" alt="Coverage Status"></a>
 	<br>
@@ -12,19 +12,33 @@
 
 You describe a computation once, as a circuit: joins, filters, loops. You then feed it changes, and it gives back the change of the result. It works for recursive computations too, where a fact that disappears may, or may not, take others with it.
 
+This module implements [DBSP](https://doi.org/10.1007/s00778-025-00922-y), the theory of M. Budiu, L. Ryzhyk and their co-authors, in Go and with the standard library alone.
+
+ - [An example](#an-example)
+ - [The words](#the-words)
+ - [Which operator?](#which-operator)
+ - [Files, topics and other streams](#files-topics-and-other-streams)
+ - [What you can rely on](#what-you-can-rely-on)
+ - [What to know before using it](#what-to-know-before-using-it)
+ - [When things go wrong](#when-things-go-wrong)
+ - [A word on performances](#a-word-on-performances)
+   - [How it works](#how-it-works)
+   - [Comparison](#comparison)
+ - [Other implementations](#other-implementations)
+ - [Requirements](#requirements)
+
 ## An example
 
-Which node reaches which? The input is a set of edges, and the result all the pairs `(x, y)` such that `x` reaches `y`.
-A pair is an edge, or a pair followed by an edge.
+```sh
+go get github.com/cvewatcher/go-dbsp
+```
 
-<div align="center">
-	<img src="res/paths.excalidraw.svg" alt="The circuit: edges enter a loop, where each path is joined with the edges that follow it">
-</div>
+Which node reaches which? The input is a set of edges, and the result all the pairs `(x, y)` such that `x` reaches `y`. A pair is an edge, or a pair followed by an edge.
+
+![The circuit: edges enter a loop, where each path is joined with the edges that follow it](res/paths.excalidraw.svg)
 
 ```go
-type Edge struct{
-	From, To int
-}
+type Edge struct{ From, To int }
 
 c := dbsp.NewCircuit()
 edges := dbsp.NewSetInput[Edge](c, "edges")
@@ -123,7 +137,7 @@ These are the properties that the [fuzz functions](CONTRIBUTING.md#tests) check,
 - **A loop may never settle**, e.g. if it adds 1 at each turn, or if it denies itself. The budget ends it, and the change that caused it is refused as a whole.
 - **One goroutine at a time**, as with a map.
 - **Everything is in memory.** Saving is up to you, and the next section gives the means.
-- **Short records are faster, and lighter.** Each record is hashed and compared several times by step. Without pointers in them, i.e. no strings, slices or interfaces, the garbage collector does not look at what the circuit remembers. If yours hold long strings, give them numbers first: on the benchmark `Records`, steps take half the time with numbers.
+- **Short records are faster, and lighter.** Each record is hashed and compared several times by step. Without pointers in them, i.e. no strings, slices or interfaces, the garbage collector does not look at what the circuit remembers. If yours hold long strings, give them numbers first: on the benchmark `Records`, steps take a quarter less time with numbers.
 - **`Reduce` and the operators between steps stay out of loops**, and so do other loops.
 
 ## When things go wrong
@@ -164,21 +178,21 @@ goos: linux
 goarch: amd64
 pkg: github.com/cvewatcher/go-dbsp
 cpu: Intel(R) Xeon(R) Processor @ 2.10GHz
-BenchmarkClosure/W1_chain         	      68	  16398577 ns/op	 3591207 B/op	    1123 allocs/op
-BenchmarkClosure/W2_sparse        	    7705	    178358 ns/op	   49364 B/op	      54 allocs/op
-BenchmarkClosure/W3_acyclic       	   18489	     59688 ns/op	   12307 B/op	      40 allocs/op
-BenchmarkClosure/W4_cyclic        	     175	   7270487 ns/op	 2222356 B/op	    1781 allocs/op
-BenchmarkClosure/W5_batch         	     166	   8542313 ns/op	 3088988 B/op	    2100 allocs/op
-BenchmarkJoinLoad                         16	  70495855 ns/op	 705.0 ns/record	38831024 B/op	    3253 allocs/op
-BenchmarkRecords/numbers                 172	   6780238 ns/op	 1971446 B/op	    2460 allocs/op
-BenchmarkRecords/names                    90	  13263631 ns/op	 2989837 B/op	    2619 allocs/op
+BenchmarkClosure/W1_chain           	      96	  10721509 ns/op	 3064447 B/op	    1120 allocs/op
+BenchmarkClosure/W2_sparse          	    8655	    156463 ns/op	   60244 B/op	      62 allocs/op
+BenchmarkClosure/W3_acyclic         	   19710	     57003 ns/op	   15637 B/op	      47 allocs/op
+BenchmarkClosure/W4_cyclic          	     206	   5395448 ns/op	 1690366 B/op	     525 allocs/op
+BenchmarkClosure/W5_batch           	     235	   7050282 ns/op	 2887836 B/op	     732 allocs/op
+BenchmarkJoinLoad                   	      20	  64166622 ns/op	       641.7 ns/record	30496097 B/op	    3204 allocs/op
+BenchmarkRecords/numbers            	     230	   5036761 ns/op	 1906437 B/op	    2178 allocs/op
+BenchmarkRecords/names              	     170	   6935843 ns/op	 2695908 B/op	    2343 allocs/op
 ```
 
 An operation is one step on a graph that is loaded already, except for `JoinLoad`, which loads 100,000 records. `W1` cuts the middle of a chain of 200 nodes, `W2` and `W3` replace one edge out of some 2,000, and `W5` replaces 50.
 
 - **Small changes are its strength.** The work follows the records that move, and not those that are there.
 - **Large changes are not.** When a change moves much of the result, computing again is faster: from somewhere between 1 and 10 links replaced, on a graph of 500 hosts. Measure on your case, and if most of your changes are like this, start again each time.
-- **The first step is slow.** With 3 million facts, given and derived, loading takes some 8 s. Load them by some 20,000 at a time: larger steps are no faster, and a single one takes almost three times the memory.
+- **The first step is slow.** With 3 million facts, given and derived, loading takes some 5 s. Load them by some 20,000 at a time: larger steps are no faster, and a single one takes almost three times the memory.
 - **With hundreds of rules, share indexes** (`IndexBy`): it is what keeps 514 rules within the memory of 15.
 
 ### How it works
@@ -193,7 +207,7 @@ The same changes go to five programs, that must give the same results: this modu
 
 ![Time, bytes and allocations for three changes of an attack graph](res/benchmarks-attack.svg)
 
-Over the 300 cases of a small attack graph, the module is the fastest in 275. Among the four libraries, it allocates the fewest bytes in 293, and holds the least memory in all.
+Over the 300 cases of a small attack graph, the module is the fastest in 273. Among the three libraries, it allocates the fewest bytes and holds the least memory in all.
 
 **The same, on a platform**: up to 3 million facts, with rules that recurse and negate.
 
@@ -203,19 +217,19 @@ Over the 300 cases of a small attack graph, the module is the fastest in 275. Am
 
 ![Time, bytes and allocations for three changes of a closure](res/benchmarks-closure.svg)
 
-`ddflow-go` is the fastest in 46 of the 96 cases of closure, and this module in 20.
+`ddflow-go` is the fastest in 45 of the 96 cases of closure, and this module in 32.
 
 The memory that stays, once all is loaded:
 
 | | **this module** | `ddflow-go` | crate `dbsp` | Differential Dataflow |
 |---|---|---|---|---|
-| Attack graph, 100 hosts | **1.5 MB** | | 3.0 MB | 3.1 MB |
-| Closure, 500 hosts and 1,000 links | **16 MB** | 15 MB | 21 MB | 52 MB |
-| Platform, 100,000 services | **169 MB** | | 220 MB | 248 MB |
+| Attack graph, 100 hosts | **1.4 MB** | | 3.0 MB | 3.0 MB |
+| Closure, 500 hosts and 1,000 links | **11 MB** | 14 MB | 19 MB | 39 MB |
+| Platform, 100,000 services | **168 MB** | | 222 MB | 249 MB |
 
-The process takes more than this: garbage waits to be collected. On this platform, it went up to 0.58 GB here, and to 0.31 GB with Differential Dataflow.
+The process takes more than this: garbage waits to be collected. On this platform, it went up to 0.56 GB here, and to 0.33 GB with Differential Dataflow.
 
-These are medians, over 5 graphs for the attack graph and the closure, and over the 18 kinds of change of one graph for the platform, on one core (Go 1.27.5, crate `dbsp` 0.401.0, Differential Dataflow 0.26.1, 27 December 2026). Bytes and allocations come from the runtime for Go, and from an allocator that counts for Rust, which slows these two by 4 to 8%. The [comparison](benchmarks/README.md) covers 102 setups, and tells how they were chosen and how to run them.
+These are medians, over 5 graphs for the attack graph and the closure, and over the 18 kinds of change of one graph for the platform, on one core (Go 1.27.5, crate `dbsp` 0.401.0, Differential Dataflow 0.26.1, 28 December 2026). Bytes and allocations come from the runtime for Go, and from an allocator that counts for Rust, which slows these two by 4 to 8%. The [comparison](benchmarks/README.md) covers 102 setups, and tells how they were chosen and how to run them.
 
 ## Other implementations
 
@@ -239,6 +253,38 @@ These are medians, over 5 graphs for the attack graph and the closure, and over 
 ✅ yes, 🟡 in part, ❌ not found. Read in the sources on 26 December 2026.
 
 This module brings to Go the recursion of the Rust engines, with steps that you can bound and that leave nothing behind when they fail. If your data does not hold in memory, or needs several cores, look at the two in Rust.
+
+## Requirements
+
+What the module has to do, where it comes from, and what checks it. The tests refer to these identifiers.
+
+| | Requirement | Because | Checked by |
+|---|---|---|---|
+| F1 | A relation is a set of records with integer weights, i.e. a Z-set. A record is of any comparable type of Go | this is what the theory computes on | cases Z, `FuzzZSet` |
+| F2 | A circuit is built from inputs, `Map`, `Filter`, `FlatMap`, `Plus`, `Negate`, `Join`, `AntiJoin`, `Distinct`, `Reduce` and outputs | they cover the relational algebra, with aggregates | cases O, `FuzzOperator` |
+| F3 | A loop computes a fixed point from nothing, over one or several relations of different types that depend on each other | recursive questions: what reaches what, who may do what | cases R, `FuzzLoop` |
+| F4 | After each step, an output gives exactly the change of the result: what an evaluation from scratch gives now, minus what it gave before | a wrong change is never corrected by the next ones | `FuzzCircuit`, `FuzzLoop` |
+| F5 | How changes are grouped in steps does not alter the final result | the one who feeds the circuit chooses the steps | E7, `FuzzSplit` |
+| F6 | A misuse is refused when the circuit is built if it can be seen there, and by an error of the step otherwise | a program that is wrong should not run | cases X |
+| C1 | The work of a step is bounded, by a number of records and by a context | a loop may never settle, and a join may give a result for each pair | E8, V1 to V3, X10, X11 |
+| C2 | A step is applied whole, or not at all. After an error, the circuit can be used | a circuit lives as long as the program that holds it | V1 to V5, `FuzzUndo` |
+| C3 | The state can be saved between two steps, and a new circuit goes on from it as the first would have | programs stop | V6 to V9, `FuzzRestore` |
+| C4 | An input can be told what is present, and works out the changes | facts get lost, or come twice | V10, V11 |
+| Q1 | The circuit remembers what the present facts need, whatever happened before | memory would grow for ever | R2, V7, `FuzzHistory` |
+| Q2 | On a change of a few records, with one thread, it is as fast as the engines in Rust | they are the reference | [benchmarks](benchmarks/README.md) |
+| Q3 | A step gives the same result and visits as many records each time | a budget that passes the tests has to pass elsewhere | `Test_U_SameWorkEachTime` |
+| M1 | The package depends on the standard library only. Its tests may use more | what you import is what you have to trust | CI |
+
+The cases are changes with the result that is expected each time. Their number is in the name of the test, e.g. `Test_U_R5_AnotherRoad`, next to where the case comes from: the paper, the tests of another implementation, the specification of Go, or this module.
+
+| Cases | Assess |
+|---|---|
+| Z1 to Z5 | addition, opposites and copies of Z-sets |
+| O1 to O14 | each operator, on the examples of the paper and on records that meet, cancel, or change on both sides at once |
+| R1 to R14 | loops: cycles that lose their support, facts that have several reasons, relations that depend on each other, a loop that denies itself. R14 is the most complex one, an attack graph |
+| E1 to E16 | what is valid and easily forgotten: nothing at all, the same thing twice, a deletion before its insertion, very long chains, `0` and `-0`, pointers |
+| X1 to X15 | what is refused: circuits that are badly built, weights that overflow, records that are not equal to themselves, loops that never settle. X13 and X14 cannot be seen by the module, and are in [what to know](#what-to-know-before-using-it) |
+| V1 to V11 | budgets, steps that are undone, states that are saved, facts that were lost |
 
 ## Contributing
 

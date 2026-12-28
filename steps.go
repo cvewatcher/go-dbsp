@@ -8,15 +8,15 @@ package dbsp
 func Delay[T comparable](s *Stream[T]) *Stream[T] {
 	out := newStream[T](s.node.circuit, "delay", s.node)
 	out.node.refuseInLoop()
-	last := newTrace(out.node, itself[T])
+	last := newSet[T](out.node)
 	out.node.run = func(int) error {
 		for r, m := range last.all() {
-			if err := out.emit(0, r, m.weight); err != nil {
+			if err := out.emitOnce(0, last.hash(r), r, m.weight); err != nil {
 				return err
 			}
 		}
-		for r, w := range out.changes[0] {
-			if _, err := last.add(r, 0, -w); err != nil {
+		for x := range out.changes[0].all() {
+			if _, err := last.add(x.hash, x.record, 0, -x.value); err != nil {
 				return err
 			}
 		}
@@ -34,7 +34,7 @@ func Delay[T comparable](s *Stream[T]) *Stream[T] {
 func Integrate[T comparable](s *Stream[T]) *Stream[T] {
 	out := newStream[T](s.node.circuit, "integrate", s.node)
 	out.node.refuseInLoop()
-	total := newTrace(out.node, itself[T])
+	total := newSet[T](out.node)
 	out.node.run = func(int) error {
 		changes, err := s.read(0)
 		if err != nil {
@@ -44,7 +44,7 @@ func Integrate[T comparable](s *Stream[T]) *Stream[T] {
 			return err
 		}
 		for r, m := range total.all() {
-			if err := out.emit(0, r, m.weight); err != nil {
+			if err := out.emitOnce(0, total.hash(r), r, m.weight); err != nil {
 				return err
 			}
 		}

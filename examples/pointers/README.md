@@ -31,6 +31,7 @@ Each needs the other: they are two variables of the same loop.
 ![The circuit](circuit.excalidraw.svg)
 
 - A rule with three relations is two joins, one after the other.
+- `store` meets `points` twice, for two questions. With `*p = a`, the first join looks for what `p` points to, i.e. the box to write in. The second one looks for what `a` points to, i.e. the cat to write there.
 - Four joins look for what a variable points to. `IndexBy` makes them share a memory, where each `Join` would have its own.
 
 ```go

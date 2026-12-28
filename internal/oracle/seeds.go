@@ -36,8 +36,8 @@ var lastingProgram = program{
 }
 
 // Programs gives the first inputs of the other functions: the cases R1, R3, R5,
-// R6, X11 and E15 of the catalogue, then those that the planted faults have shown
-// to be needed.
+// R6, X11 and E15 of the README, then those that the planted faults have shown to be
+// needed.
 func Programs() [][]byte {
 	return [][]byte{
 		encode(closureProgram, edges(1, fact{1, 2}), edges(1, fact{2, 3}), edges(1, fact{1, 3}), edges(1, fact{3, 1}), edges(-1, fact{3, 1}), edges(-1, fact{1, 2})),

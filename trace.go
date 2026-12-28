@@ -28,16 +28,21 @@ import (
 // It notes what a step adds, so that a step that fails can be undone.
 type trace[K, T comparable] struct {
 	key     func(T) K
-	hash    func(K, T) uint64 // the high half depends on the key only
+	hash    func(T) uint64         // of a record, as everywhere in the circuit
+	high    func(K, uint64) uint64 // whose high half comes first in the order: see newTrace
 	pages   []*page[T]
 	entries int
 	added   []addition[T]
+	lists   [][]addition[T] // the same, when many come at once
+	room    work[T]
 }
 
+// addition is a change with its place in a trace.
 type addition[T comparable] struct {
+	hash      uint64
 	record    T
-	iteration int32
 	weight    int64
+	iteration int32
 }
 
 // moment is the weight that a record has at an iteration. It is never 0.
@@ -59,16 +64,34 @@ func (a place) before(b place) bool {
 	return a.hash < b.hash || a.hash == b.hash && a.iteration < b.iteration
 }
 
+// newTrace places entries by the high half of the hash of the key, for the records of a
+// key to follow each other, then by the low half of the hash of the record.
 func newTrace[K, T comparable](n *node, key func(T) K) *trace[K, T] {
 	seed := n.circuit.seed
 	t := &trace[K, T]{
-		key: key,
-		hash: func(k K, r T) uint64 {
-			return hashOf(seed, k)&^math.MaxUint32 | hashOf(seed, r)&math.MaxUint32
-		},
+		key:  key,
+		hash: func(r T) uint64 { return hashOf(seed, r) },
+		high: func(k K, _ uint64) uint64 { return hashOf(seed, k) },
 	}
 	n.traces = append(n.traces, t)
 	return t
+}
+
+// newSet is newTrace for records that are their own key, whose hash is known.
+func newSet[T comparable](n *node) *trace[T, T] {
+	t := newTrace(n, itself[T])
+	t.high = func(_ T, h uint64) uint64 { return h }
+	return t
+}
+
+// place gives the hash by which the trace has r, from the hash of r.
+func (t *trace[K, T]) place(h uint64, r T) uint64 {
+	return t.high(t.key(r), h)&^math.MaxUint32 | h&math.MaxUint32
+}
+
+// placed tells whether an entry, which has the high half of h, has its low half too.
+func (t *trace[K, T]) placed(r T, h uint64) bool {
+	return uint32(t.hash(r)) == uint32(h) // #nosec G115 -- halves
 }
 
 func hashOf[T comparable](seed maphash.Seed, v T) uint64 {
@@ -119,7 +142,7 @@ func (t *trace[K, T]) seekIn(page *page[T], from int, p place) int {
 	}
 	return first + sort.Search(last-first, func(i int) bool {
 		r := page.records[first+i]
-		return !place{t.hash(t.key(r), r), page.at(first + i).iteration}.before(p)
+		return !place{p.hash&^math.MaxUint32 | t.hash(r)&math.MaxUint32, page.at(first + i).iteration}.before(p)
 	})
 }
 
@@ -141,8 +164,7 @@ func (t *trace[K, T]) group(k K) iter.Seq2[T, moment] {
 		if t.entries == 0 {
 			return
 		}
-		var none T
-		from := t.hash(k, none) &^ math.MaxUint32
+		from := t.high(k, 0) &^ math.MaxUint32
 		high := uint32(from >> 32) // #nosec G115 -- the half that is left
 		p := t.seek(place{hash: from})
 		for page, i := t.entry(&p); page != nil && page.high[i] == high; page, i = t.entry(&p) {
@@ -155,14 +177,14 @@ func (t *trace[K, T]) group(k K) iter.Seq2[T, moment] {
 }
 
 // history sums the weights of r after an iteration and up to another. It also
-// tells the next iteration at which r has a weight, or -1.
-func (t *trace[K, T]) history(r T, after, upTo int32) (sum int64, next int32, err error) {
-	h := t.hash(t.key(r), r)
+// tells the next iteration at which r has a weight, or -1. h is the hash of r.
+func (t *trace[K, T]) history(h uint64, r T, after, upTo int32) (sum int64, next int32, err error) {
+	h = t.place(h, r)
 	p := t.seek(place{h, after + 1})
 	for page, i := t.entry(&p); page != nil && page.high[i] == uint32(h>>32); page, i = t.entry(&p) { // #nosec G115 -- the half that is left
 		p.entry++
 		if other := page.records[i]; other != r {
-			if t.hash(t.key(other), other) != h {
+			if !t.placed(other, h) {
 				break
 			}
 			continue
@@ -178,11 +200,17 @@ func (t *trace[K, T]) history(r T, after, upTo int32) (sum int64, next int32, er
 	return sum, -1, nil
 }
 
-func (t *trace[K, T]) has(r T) bool {
-	for other := range t.group(t.key(r)) {
-		if other == r {
+// has tells whether r, of hash h, has a weight at an iteration.
+func (t *trace[K, T]) has(h uint64, r T) bool {
+	h = t.place(h, r)
+	p := t.seek(place{hash: h})
+	for page, i := t.entry(&p); page != nil && page.high[i] == uint32(h>>32); page, i = t.entry(&p) { // #nosec G115 -- the half that is left
+		if other := page.records[i]; other == r {
 			return true
+		} else if !t.placed(other, h) {
+			return false
 		}
+		p.entry++
 	}
 	return false
 }
@@ -199,16 +227,16 @@ func (t *trace[K, T]) all() iter.Seq2[T, moment] {
 	}
 }
 
-// add adds w to the weight that r has at iteration i, and returns the sum.
-func (t *trace[K, T]) add(r T, i int, w int64) (int64, error) {
-	was := t.change(r, int32(i), w)                        // #nosec G115 -- up to lastIteration
-	t.added = append(t.added, addition[T]{r, int32(i), w}) // #nosec G115 -- the same
-	return add(was, w)                                     // the step that gets an error ends, and takes this back
+// add adds w to the weight that r, of hash h, has at iteration i, and returns the sum.
+func (t *trace[K, T]) add(h uint64, r T, i int, w int64) (int64, error) {
+	x := addition[T]{t.place(h, r), r, w, int32(i)} // #nosec G115 -- up to lastIteration
+	t.added = append(t.added, x)
+	return add(t.change(x), w) // the step that gets an error ends, and takes this back
 }
 
 // change also returns the weight that was there. It wraps on overflow: see add.
-func (t *trace[K, T]) change(r T, i int32, w int64) (was int64) {
-	at := place{t.hash(t.key(r), r), i}
+func (t *trace[K, T]) change(x addition[T]) (was int64) {
+	at, r, i, w := place{x.hash, x.iteration}, x.record, x.iteration, x.weight
 	first := t.seek(at)
 	p := first
 	for page, n := t.entry(&p); page != nil; page, n = t.entry(&p) {
@@ -221,7 +249,7 @@ func (t *trace[K, T]) change(r T, i int32, w int64) (was int64) {
 			}
 			return m.weight
 		}
-		if m.iteration != i || t.hash(t.key(other), other) != at.hash {
+		if m.iteration != i || page.high[n] != uint32(at.hash>>32) || !t.placed(other, at.hash) {
 			break
 		}
 		p.entry++
@@ -254,13 +282,11 @@ func (t *trace[K, T]) tidy(n, size int) {
 		parts := page.cut((entries + size - 1) / size)
 		for _, part := range parts[1:] {
 			first := part.records[0]
-			part.from = place{t.hash(t.key(first), first), part.at(0).iteration}
+			part.from = place{t.place(t.hash(first), first), part.at(0).iteration}
 		}
 		t.pages = slices.Replace(t.pages, n, n+1, parts...)
-
 	case entries == 0:
 		t.pages = slices.Delete(t.pages, n, n+1)
-
 	case n+1 < len(t.pages):
 		if next := t.pages[n+1]; entries+len(next.records) <= largestPage/4 {
 			page.join(next)
@@ -273,12 +299,11 @@ func (t *trace[K, T]) tidy(n, size int) {
 // that they need often are in the caches already.
 const few = 256
 
-// placed is a change with its hash.
-type placed[T comparable] struct {
-	hash   uint64
-	record T
-	weight int64
-	sum    int64 // what the record weighs after it
+// work is what fill needs for a page, and uses again for the next one.
+type work[T comparable] struct {
+	fresh []addition[T] // the records that the page does not have
+	where []int         // each goes, before the others are there
+	sums  []int64       // what each record weighs after its change
 }
 
 // addAll adds the changes of an iteration. If asked to, it tells what each record
@@ -287,33 +312,37 @@ type placed[T comparable] struct {
 // Changes come in any order, and most need a page that is not in the caches of the
 // processor. Once they are sorted, those of a page come together, and its entries
 // move once for all of them.
-func (t *trace[K, T]) addAll(changes ZSet[T], i int, tell func(r T, w, sum int64) error) error {
-	if len(changes) < few {
-		for r, w := range changes {
-			if err := t.addOne(r, i, w, tell); err != nil {
+func (t *trace[K, T]) addAll(changes *batch[T], i int, tell func(x addition[T], sum int64) error) error {
+	now := int32(i) // #nosec G115 -- up to lastIteration
+	if changes.len() < few {
+		for x := range changes.all() {
+			a := addition[T]{t.place(x.hash, x.record), x.record, x.value, now}
+			t.added = append(t.added, a)
+			if err := t.addOne(a, tell); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	list := t.sorted(changes)
-	t.added = slices.Grow(t.added, len(list))
+	list := t.sorted(changes, now)
 	if len(t.pages) == 0 {
 		t.pages = append(t.pages, &page[T]{})
 	}
-	now := int32(i) // #nosec G115 -- up to lastIteration
+	all, last := list, len(t.lists)
+	t.lists = append(t.lists, nil)
 	for len(list) > 0 {
-		n, here := t.pageOf(place{list[0].hash, now}), len(list)
+		n, here := t.pageOf(place{list[0].hash, now}), min(len(list), largestPage)
 		if n+1 < len(t.pages) {
 			next := t.pages[n+1].from
 			here = sort.Search(here, func(j int) bool { return !place{list[j].hash, now}.before(next) })
 		}
+		here = max(here, 1) // none when the entry may be in the next page
+		t.lists[last] = all[:len(all)-len(list)+here]
 		var err error
-		if here < 2 { // none when the entry may be in the next page
-			here = 1
-			err = t.addOne(list[0].record, i, list[0].weight, tell)
+		if here == 1 {
+			err = t.addOne(list[0], tell)
 		} else {
-			err = t.fill(n, list[:here], now, tell)
+			err = t.fill(n, list[:here], tell)
 		}
 		if err != nil {
 			return err
@@ -325,51 +354,58 @@ func (t *trace[K, T]) addAll(changes ZSet[T], i int, tell func(r T, w, sum int64
 
 // sorted gives changes in the order of their hashes. These are spread evenly: the
 // first bits put each change close to its place, and little is left to sort.
-func (t *trace[K, T]) sorted(changes ZSet[T]) []placed[T] {
-	list := make([]placed[T], 0, len(changes))
-	shift := 64 - max(1, bits.Len(uint(len(changes)))-2) // for 2 to 4 changes by bucket
-	starts := make([]int, 1<<(64-shift)+1)
-	for r, w := range changes {
-		x := placed[T]{hash: t.hash(t.key(r), r), record: r, weight: w}
-		list = append(list, x)
-		starts[x.hash>>shift+1]++
+func (t *trace[K, T]) sorted(changes *batch[T], now int32) []addition[T] {
+	size := changes.len()
+	shift := 64 - max(1, bits.Len(uint(size))-2) // for 2 to 4 changes by bucket
+	next := make([]int32, 1<<(64-shift)+1)
+	hashes := make([]uint64, 0, size)
+	for x := range changes.all() {
+		h := t.place(x.hash, x.record)
+		hashes = append(hashes, h)
+		next[h>>shift+1]++
 	}
-	for i := range len(starts) - 1 {
-		starts[i+1] += starts[i]
+	for i := range len(next) - 1 {
+		next[i+1] += next[i]
 	}
-	out, next := make([]placed[T], len(list)), slices.Clone(starts)
-	for _, x := range list {
-		bucket := x.hash >> shift
-		out[next[bucket]] = x
-		next[bucket]++
+	list, n := make([]addition[T], size), 0
+	for x := range changes.all() {
+		h := hashes[n]
+		n++
+		list[next[h>>shift]] = addition[T]{h, x.record, x.value, now}
+		next[h>>shift]++
 	}
-	for i := range len(starts) - 1 {
-		slices.SortFunc(out[starts[i]:starts[i+1]], func(a, b placed[T]) int { return cmp.Compare(a.hash, b.hash) })
+	// Each now tells where the bucket that follows starts
+	from := int32(0)
+	for _, to := range next[:len(next)-1] {
+		if to-from > 1 {
+			slices.SortFunc(list[from:to], func(a, b addition[T]) int { return cmp.Compare(a.hash, b.hash) })
+		}
+		from = to
 	}
-	return out
+	return list
 }
 
-func (t *trace[K, T]) addOne(r T, i int, w int64, tell func(r T, w, sum int64) error) error {
-	sum, err := t.add(r, i, w)
+func (t *trace[K, T]) addOne(x addition[T], tell func(x addition[T], sum int64) error) error {
+	sum, err := add(t.change(x), x.weight)
 	if err != nil || tell == nil {
 		return err
 	}
-	return tell(r, w, sum)
+	return tell(x, sum)
 }
 
-// fill adds sorted changes that all have their place in a page. After an error, it
-// has added those that it has noted. Whoever is told looks at the page again, and
-// finds it in the caches.
-func (t *trace[K, T]) fill(n int, list []placed[T], now int32, tell func(r T, w, sum int64) error) (err error) {
-	page := t.pages[n]
-	fresh := make([]placed[T], 0, len(list))
-	where := make([]int, 0, len(list)) // each goes, before the others are there
+// fill adds sorted changes that all have their place in a page. An error stops it once
+// they all are there. Whoever is told looks at the page again, and finds it in the
+// caches.
+func (t *trace[K, T]) fill(n int, list []addition[T], tell func(x addition[T], sum int64) error) (err error) {
+	page, size := t.pages[n], len(list)
+	fresh := slices.Grow(t.room.fresh[:0], size)
+	where := slices.Grow(t.room.where[:0], size)
+	sums := slices.Grow(t.room.sums[:0], size)
 	from := 0
-	for j := 0; j < len(list) && err == nil; j++ {
-		x := list[j]
+	for _, x := range list {
 		var was int64
-		from = t.seekIn(page, from, place{x.hash, now})
-		if at := t.find(page, from, x, now); at >= 0 {
+		from = t.seekIn(page, from, place{x.hash, x.iteration})
+		if at := t.find(page, from, x); at >= 0 {
 			was = page.at(at).weight
 			if was+x.weight == 0 {
 				page.remove(at)
@@ -381,29 +417,33 @@ func (t *trace[K, T]) fill(n int, list []placed[T], now int32, tell func(r T, w,
 			fresh = append(fresh, x)
 			where = append(where, from)
 		}
-		t.added = append(t.added, addition[T]{x.record, now, x.weight})
-		list[j].sum, err = add(was, x.weight)
+		sum, wrong := add(was, x.weight)
+		if err == nil {
+			err = wrong
+		}
+		sums = append(sums, sum)
 	}
-	page.insertAll(where, fresh, now)
+	page.insertAll(where, fresh)
 	t.entries += len(fresh)
 	t.tidy(n, largestPage*3/4)
+	t.room = work[T]{fresh, where, sums}
 	if tell == nil {
 		return err
 	}
 	for j := 0; j < len(list) && err == nil; j++ {
-		err = tell(list[j].record, list[j].weight, list[j].sum)
+		err = tell(list[j], sums[j])
 	}
 	return err
 }
 
 // find returns the entry of a record among those of its place, or -1.
-func (t *trace[K, T]) find(page *page[T], from int, x placed[T], now int32) int {
+func (t *trace[K, T]) find(page *page[T], from int, x addition[T]) int {
 	for at := from; at < len(page.records) && page.high[at] == uint32(x.hash>>32); at++ { // #nosec G115 -- the half that is left
-		if r := page.records[at]; page.at(at).iteration != now {
+		if r := page.records[at]; page.at(at).iteration != x.iteration {
 			break
 		} else if r == x.record {
 			return at
-		} else if t.hash(t.key(r), r) != x.hash {
+		} else if !t.placed(r, x.hash) {
 			break
 		}
 	}
@@ -429,16 +469,19 @@ func (t *trace[K, T]) commit() {
 	if cap(t.added) > 4*len(t.added)+64 {
 		t.added = nil
 	}
-	t.added = t.added[:0]
+	t.added, t.lists, t.room = t.added[:0], nil, work[T]{}
 }
 
 // undo adds the opposites. A sum may overflow on the way, and comes back all the
 // same, since weights that wrap are still a group.
 func (t *trace[K, T]) undo() {
-	for _, a := range t.added {
-		t.change(a.record, a.iteration, -a.weight)
+	for _, list := range append(t.lists, t.added) {
+		for _, x := range list {
+			x.weight = -x.weight
+			t.change(x)
+		}
 	}
-	t.added = nil
+	t.added, t.lists, t.room = nil, nil, work[T]{}
 }
 
 func (t *trace[K, T]) save(each func(any, int, int64) error) error {
@@ -467,7 +510,7 @@ func (t *trace[K, T]) load(record any, i int, w int64) error {
 	if w == 0 || w == math.MinInt64 {
 		return fmt.Errorf("%w: weight %d", ErrState, w)
 	}
-	if was := t.change(r, int32(i), w); was != 0 { // #nosec G115 -- checked above
+	if was := t.change(addition[T]{t.place(t.hash(r), r), r, w, int32(i)}); was != 0 { // #nosec G115 -- checked above
 		return fmt.Errorf("%w: a record comes twice at iteration %d", ErrState, i)
 	}
 	return nil

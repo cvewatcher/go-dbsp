@@ -86,7 +86,7 @@ func (in *SetInput[T]) Decode(d Decoder, limit int) (int, error) {
 		}
 	}
 	for _, x := range list {
-		in.waiting[x.Record] = x.Weight > 0
+		in.wait(x.Record, x.Weight > 0)
 	}
 	return len(list), nil
 }

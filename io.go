@@ -3,7 +3,6 @@ package dbsp
 import (
 	"fmt"
 	"iter"
-	"maps"
 )
 
 type input interface {
@@ -20,18 +19,18 @@ type output interface {
 // In a loop, use a [SetInput], or a Distinct after this one, for facts.
 type Input[T comparable] struct {
 	*Stream[T]
-	waiting ZSet[T]
+	waiting *batch[T]
 }
 
 // NewInput adds an input to the circuit.
 func NewInput[T comparable](c *Circuit, name string) *Input[T] {
 	in := &Input[T]{
 		Stream:  newStream[T](c, "input").Named(name),
-		waiting: ZSet[T]{},
+		waiting: &batch[T]{},
 	}
 	in.node.refuseInLoop()
 	in.node.run = func(int) error {
-		if len(in.waiting) > 0 {
+		if in.waiting.len() > 0 {
 			in.changes[0] = in.waiting
 		}
 		return nil
@@ -45,10 +44,10 @@ func (in *Input[T]) Add(r T, w int64) error {
 	if err := in.node.circuit.idle(); err != nil {
 		return err
 	}
-	if err := in.waiting.Add(r, w); err != nil {
+	if err := in.check(r, w); err != nil {
 		return fmt.Errorf("%v: %w", in.node, err)
 	}
-	return nil
+	return in.waiting.add(hashOf(in.node.circuit.seed, r), r, w)
 }
 
 // AddAll adds a whole change, which it copies. After an error, what waits is as
@@ -57,53 +56,66 @@ func (in *Input[T]) AddAll(z ZSet[T]) error {
 	if err := in.node.circuit.idle(); err != nil {
 		return err
 	}
-	if err := in.waiting.AddAll(z); err != nil {
-		return fmt.Errorf("%v: %w", in.node, err)
+	for r, w := range z {
+		if err := in.check(r, w); err != nil {
+			return fmt.Errorf("%v: %w", in.node, err)
+		}
+	}
+	for r, w := range z {
+		_ = in.waiting.add(hashOf(in.node.circuit.seed, r), r, w) // checked above
 	}
 	return nil
 }
 
+func (in *Input[T]) check(r T, w int64) error {
+	if err := valid(r); err != nil {
+		return err
+	}
+	var was int64
+	if x := in.waiting.find(hashOf(in.node.circuit.seed, r), r); x != nil {
+		was = x.value
+	}
+	_, err := add(was, w)
+	return err
+}
+
 func (in *Input[T]) discard() {
-	in.waiting = ZSet[T]{}
+	in.waiting = &batch[T]{}
 }
 
 // SetInput is a relation whose records are present or absent. Inserting what is
-// present, or deleting what is absent, does nothing.
-// Between two steps, the last word on a record wins.
+// present, or deleting what is absent, does nothing. Between two steps, the
+// last word on a record wins.
 type SetInput[T comparable] struct {
 	*Stream[T]
 	present *trace[T, T]
-	waiting map[T]bool // whether the record is to be present
+	waiting table[T, bool] // whether the record is to be present
 }
 
 // NewSetInput adds an input to the circuit.
 func NewSetInput[T comparable](c *Circuit, name string) *SetInput[T] {
 	in := &SetInput[T]{
-		Stream:  newStream[T](c, "setinput").Named(name),
-		waiting: map[T]bool{},
+		Stream: newStream[T](c, "setinput").Named(name),
 	}
 	in.node.refuseInLoop()
-	in.present = newTrace(in.node, itself[T])
+	in.present = newSet[T](in.node)
 	in.node.run = func(int) error {
-		if err := c.visit(len(in.waiting)); err != nil {
+		if err := c.visit(in.waiting.size); err != nil {
 			return err
 		}
-		for r, wanted := range in.waiting {
-			if wanted == in.present.has(r) {
+		for x := range in.waiting.all() {
+			if x.value == in.present.has(x.hash, x.record) {
 				continue
 			}
 			w := int64(1)
-			if !wanted {
+			if !x.value {
 				w = -1
 			}
-			if _, err := in.present.add(r, 0, w); err != nil {
-				return err
-			}
-			if err := in.emit(0, r, w); err != nil {
+			if err := in.emitOnce(0, x.hash, x.record, w); err != nil {
 				return err
 			}
 		}
-		return nil
+		return in.present.addAll(in.changes[0], 0, nil)
 	}
 	c.inputs = append(c.inputs, in)
 	return in
@@ -119,20 +131,25 @@ func (in *SetInput[T]) set(records []T, present bool) error {
 		}
 	}
 	for _, r := range records {
-		in.waiting[r] = present
+		in.wait(r, present)
 	}
 	return nil
 }
 
-// Insert makes records present. After an error, what waits is as before.
-func (in *SetInput[T]) Insert(records ...T) error {
-	return in.set(records, true)
+func (in *SetInput[T]) wait(r T, present bool) {
+	h := hashOf(in.node.circuit.seed, r)
+	if x := in.waiting.find(h, r); x != nil {
+		x.value = present
+	} else {
+		in.waiting.push(h, r, present)
+	}
 }
 
+// Insert makes records present. After an error, what waits is as before.
+func (in *SetInput[T]) Insert(records ...T) error { return in.set(records, true) }
+
 // Delete makes records absent. After an error, what waits is as before.
-func (in *SetInput[T]) Delete(records ...T) error {
-	return in.set(records, false)
-}
+func (in *SetInput[T]) Delete(records ...T) error { return in.set(records, false) }
 
 // Replace makes these records present, and all the others absent. The next step
 // works on the difference only. Use it when changes may have been lost. After an
@@ -141,27 +158,30 @@ func (in *SetInput[T]) Replace(records iter.Seq[T]) error {
 	if err := in.node.circuit.idle(); err != nil {
 		return err
 	}
-	waiting := map[T]bool{}
-	for r := range in.present.all() {
-		waiting[r] = false
-	}
+	var wanted table[T, struct{}]
 	for r := range records {
 		if err := valid(r); err != nil {
 			return fmt.Errorf("%v: %w", in.node, err)
 		}
-		if in.present.has(r) {
-			delete(waiting, r)
-		} else {
-			waiting[r] = true
+		if h := hashOf(in.node.circuit.seed, r); wanted.find(h, r) == nil {
+			wanted.push(h, r, struct{}{})
 		}
 	}
-	in.waiting = waiting
+	in.discard()
+	for x := range wanted.all() {
+		if !in.present.has(x.hash, x.record) {
+			in.waiting.push(x.hash, x.record, true)
+		}
+	}
+	for r := range in.present.all() {
+		if h := hashOf(in.node.circuit.seed, r); wanted.find(h, r) == nil {
+			in.waiting.push(h, r, false)
+		}
+	}
 	return nil
 }
 
-func (in *SetInput[T]) discard() {
-	in.waiting = map[T]bool{}
-}
+func (in *SetInput[T]) discard() { in.waiting = table[T, bool]{} }
 
 // Output holds the change of a stream over the last step that was done.
 type Output[T comparable] struct {
@@ -184,9 +204,10 @@ func NewOutput[T comparable](s *Stream[T], name string) *Output[T] {
 }
 
 func (out *Output[T]) take() {
-	out.change = ZSet[T]{}
-	if z := out.stream.changes[0]; len(z) > 0 {
-		out.change = maps.Clone(z)
+	z := out.stream.changes[0]
+	out.change = make(ZSet[T], z.len())
+	for x := range z.all() {
+		out.change[x.record] = x.value
 	}
 }
 

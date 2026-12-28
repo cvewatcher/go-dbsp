@@ -29,15 +29,15 @@ func Reduce[T, K, R comparable](
 			return err
 		}
 		changed := map[K]struct{}{}
-		for r, w := range changes {
-			k := key(r)
+		for x := range changes.all() {
+			k := key(x.record)
 			if err := valid(k); err != nil {
 				return err
 			}
-			if _, err := in.add(r, 0, w); err != nil {
-				return err
-			}
 			changed[k] = struct{}{}
+		}
+		if err := in.addAll(changes, 0, nil); err != nil {
+			return err
 		}
 		for k := range changed {
 			records := ZSet[T]{}
@@ -81,10 +81,11 @@ func reduce[T, K, R comparable](
 		}
 	}
 	for g, w := range change {
-		if _, err := given.add(g, 0, w); err != nil {
+		h := given.hash(g)
+		if _, err := given.add(h, g, 0, w); err != nil {
 			return err
 		}
-		if err := out.emit(0, g, w); err != nil {
+		if err := out.emitOnce(0, h, g, w); err != nil {
 			return err
 		}
 	}

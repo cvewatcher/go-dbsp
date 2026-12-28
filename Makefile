@@ -5,16 +5,16 @@ DRAWS ?= 5
 
 .PHONY: test
 test:
-	go test -race ./...
+	go test -race -run '^(Test_U_|Example|Fuzz)' ./...
 
 # These build programs and copies of the module, in temporary directories.
 .PHONY: functional
 functional:
-	go test -tags functional -run '^(TestX1TypesOfKeys|TestPlantedFaults)$$' -timeout 30m .
+	go test -tags functional -run '^Test_F_' -timeout 30m .
 
 .PHONY: cover
 cover:
-	go test -coverprofile=cover.out -coverpkg . ./...
+	go test -run '^(Test_U_|Example|Fuzz)' -coverprofile=cover.out -coverpkg . ./...
 	go tool cover -html=cover.out -o cover.html
 
 .PHONY: fuzz

@@ -3,7 +3,7 @@
 Issues and pull requests are welcome.
 
 - If necessary, [open an issue](https://github.com/cvewatcher/go-dbsp/issues/new) first.
-- A pull request comes with its tests, and keeps the module on the standard library alone.
+- A pull request comes with its tests, and keeps the package on the standard library alone. Tests use [`testify`](https://github.com/stretchr/testify).
 - For a wrong result, the best report is the input that a fuzz function wrote under `internal/oracle/testdata/fuzz`, or the test case that ClusterFuzzLite attached to its run.
 
 Please report security issues as [SECURITY.md](SECURITY.md) says.
@@ -27,6 +27,8 @@ Two rules follow, and most of the difficulty is there:
 
 **Many changes are added together** (`addAll`): sorted by hash, those of a page follow each other, while this page is in the caches of the processor. The programs of the fuzz functions are too small for it: to fuzz this path, set `few` to 1 in `trace.go`.
 
+**The changes of a step are in tables** (`table.go`), and not in Go maps. A table keeps the hash of each record, which follows it from operator to operator and up to its place in a trace: an operator that gives a record as it came passes its hash too. `emitOnce` is for operators that cannot give a record twice, and spares a search. To fuzz tables that grow, lower `partSize` and `unindexed`.
+
 **A join reads what was there before the iteration**, plus the changes of the other side. Indexes learn these changes once all operators have run (`remember`). This is what lets several joins share an `Index`.
 
 ## Adding an operator
@@ -35,20 +37,29 @@ Start from the change. If your operator gives the same result on a sum as on its
 
 1. Write it in the evaluator of the tests (`op.apply` in `internal/oracle/program.go`), from its definition, in the plainest way.
 2. Add its cases, retractions first.
-3. Write the operator. `newStream` gives it a place in the circuit, and `run` receives the iteration. Read with `at`, give with `emit`, remember with `newTrace`. Whatever comes from a function of the caller goes through `emitNew` or `valid`. Return the errors, and do not undo anything: the step does.
+3. Write the operator. `newStream` gives it a place in the circuit, and `run` receives the iteration. Read with `read`, give with `emit`, remember with `newTrace`, or `newSet` when a record is its own key. Whatever comes from a function of the caller goes through `emitNew` or `valid`. Return the errors, and do not undo anything: the step does.
 4. Let the fuzz functions draw it: add its kind to the list of `internal/oracle/program.go`, before `loopOps` if a loop accepts it.
 5. Break it on purpose, add the fault to `functional_test.go`, and see it found.
 
 ## Tests
 
 ```sh
-make test        # cases, corpus of the fuzz functions, and programs drawn at random
+make test        # Test_U_: cases, corpus of the fuzz functions, and programs drawn at random
 make fuzz        # each fuzz function, 30 seconds (FUZZ_TIME=10m for more)
-make functional  # plants faults in copies of the module, and checks that fuzzing finds them
+make functional  # Test_F_: plants faults in copies of the module, and checks that they are found
 make bench
 ```
 
-The cases have identifiers, such as R5, and say where they come from. The fuzz functions draw a circuit and its changes from bytes, and compare it with an evaluation from scratch that shares no code with the library. When one fails, Go writes the input under `internal/oracle/testdata/fuzz`. Keep this file: it is a test from now on.
+The name of a test starts with what it needs:
+
+- `Test_U_`, unit tests: the code alone. They run on any computer, without network nor files.
+- `Test_F_`, functional tests: more than that, here the Go toolchain and temporary directories. They have the build tag `functional`.
+
+Then comes the identifier of the case, if it has one, as in `Test_U_R5_AnotherRoad`. The [README](README.md#requirements) lists the requirements and the cases that assess them.
+
+In CI, the coverage of the module adds up two runs: the unit tests, and the engine of the [benchmarks](benchmarks), built with [`-cover`](https://go.dev/doc/build-cover), while its results are compared with those of other programs.
+
+The fuzz functions draw a circuit and its changes from bytes, and compare it with an evaluation from scratch that shares no code with the library. When one fails, Go writes the input under `internal/oracle/testdata/fuzz`. Keep this file: it is a test from now on.
 
 In CI, [ClusterFuzzLite](https://google.github.io/clusterfuzzlite/) runs the same functions, on each pull request and each night. It compiles `internal/oracle/fuzz_test.go` alone, with a `testing` package of its own: this file only holds the fuzz functions, and what they call returns errors. Their first inputs are written by `internal/oracle/corpus`. The corpus is kept in `cvewatcher/fuzzing`, for which the secret `PERSONAL_ACCESS_TOKEN` gives access.
 

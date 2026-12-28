@@ -19,7 +19,7 @@ var faults = []struct{ what, file, old, new, target string }{
 	{"a pair is given at the iteration of the change", "join.go",
 		"max(i, int(m.iteration))", "i", "FuzzLoop"},
 	{"a join loses the product of the two changes", "join.go",
-		"if err != nil || len(da) == 0", "if true || len(da) == 0", "FuzzCircuit"},
+		"if err != nil || da.len() == 0", "if true || da.len() == 0", "FuzzCircuit"},
 	{"a join gives the product of the two changes twice", "circuit.go",
 		"if err := n.run(i); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\tfor _, n := range nodes {\n\t\tc.running = n\n", "if err := n.run(i); err != nil {\n\t\t\treturn err\n\t\t}\n", "FuzzCircuit"},
 	{"an index keeps its changes at iteration 0", "join.go",
@@ -31,58 +31,66 @@ var faults = []struct{ what, file, old, new, target string }{
 	{"a distinct does not look at later iterations", "distinct.go",
 		"next > i", "false", "FuzzLoop"},
 	{"a distinct sums all the iterations at once", "distinct.go",
-		"d.in.history(r, p.iteration, now)", "d.in.history(r, p.iteration, lastIteration)", "FuzzLoop"},
+		"d.in.history(h, r, p.iteration, now)", "d.in.history(h, r, p.iteration, lastIteration)", "FuzzLoop"},
 	{"a negative weight counts as present", "distinct.go",
 		"weight > 0", "weight != 0", "FuzzOperator"},
 	{"a distinct forgets the sums that it had reached", "distinct.go",
-		"d.reached[r] = p", "d.reached[r] = progress{iteration: now, moved: p.moved, given: p.given}", "FuzzLoop"},
+		"add(p.sum, sum)", "add(0, sum)", "FuzzLoop"},
 	{"a distinct forgets what moved during the step", "distinct.go",
 		"p.moved += w", "p.moved = w", "FuzzLoop"},
 	{"a distinct forgets what it gave during the step", "distinct.go",
-		"p.given += give", "p.given = give", "FuzzLoop"},
+		"p.given += int32(give)", "p.given = int32(give)", "FuzzLoop"},
 	{"a loop ends at the first iteration without change", "loop.go",
 		"l.circuit.stats.Iterations++\n\t\t}", "l.circuit.stats.Iterations++\n\t\t} else {\n\t\t\treturn nil\n\t\t}", "FuzzLoop"},
 	{"a set input counts an insertion twice", "io.go",
-		"wanted == in.present.has(r)", "!wanted && !in.present.has(r)", "FuzzCircuit"},
+		"x.value == in.present.has(x.hash, x.record)", "!x.value && !in.present.has(x.hash, x.record)", "FuzzCircuit"},
 	{"a reduce forgets to withdraw", "reduce.go",
 		"change[old] = -1", "_ = old", "FuzzCircuit"},
 	{"an undone step leaves its last addition", "trace.go",
-		"range t.added {", "range t.added[:max(0, len(t.added)-1)] {", "FuzzUndo"},
+		"append(t.lists, t.added) {", "append(t.lists, t.added[:max(0, len(t.added)-1)]) {", "FuzzUndo"},
+	{"an undone step leaves what many changes added", "trace.go",
+		"range append(t.lists, t.added) {", "range [][]addition[T]{t.added} {", "Test_U_Trace_AddAllStops"},
 	{"a step that fails leaves records to examine", "distinct.go",
 		"clear(d.later)", "", "FuzzUndo"},
 	{"a history keeps entries of weight 0", "trace.go",
 		"m.weight+w == 0", "false", "FuzzHistory"},
 	{"a state is loaded at iteration 0", "trace.go",
-		"t.change(r, int32(i), w); was", "t.change(r, 0, w); was", "FuzzRestore"},
+		"w, int32(i)}); was", "w, 0}); was", "FuzzRestore"},
 	{"the second trace of an operator is not saved", "state.go",
 		"for j, t := range n.traces {", "for j, t := range n.traces[:min(1, len(n.traces))] {", "FuzzRestore"},
 	{"changes that wait are lost by grouping", "io.go",
-		"in.waiting.Add(r, w); err != nil", "error(nil); func() bool { in.waiting[r] = w; return false }()", "FuzzSplit"},
+		"return in.waiting.add(", "in.waiting = &batch[T]{}\n\treturn in.waiting.add(", "FuzzSplit"},
 	{"a page loses another record than the one to remove", "page.go",
 		"p.records = slices.Delete(p.records, n, n+1)", "p.records = slices.Delete(p.records, max(1, n)-1, max(1, n))", "FuzzHistory"},
 	{"many changes lose one that starts a page", "trace.go",
-		"if here < 2 {", "if here = max(here, 1); false {", "TestAddAll"},
+		"if here == 1 {", "if false {", "Test_U_Trace_AddAll"},
 	{"many changes forget those before an error", "trace.go",
-		"page.insertAll(where, fresh, now)", "if err != nil {\n\t\treturn err\n\t}\n\tpage.insertAll(where, fresh, now)", "TestAddAllStops"},
+		"page.insertAll(where, fresh)", "if err != nil {\n\t\treturn err\n\t}\n\tpage.insertAll(where, fresh)", "Test_U_Trace_AddAllStops"},
 	{"many new records go one entry too far", "page.go",
-		"end = where[j]", "end = where[j] + j%2", "TestAddAll"},
+		"end = where[j]", "end = where[j] + j%2", "Test_U_Trace_AddAll"},
 	{"many changes are told before they are done", "trace.go",
-		"list[j].sum, err = add(was, x.weight)", "list[j].sum, err = was, nil", "TestAddAll"},
+		"sum, wrong := add(was, x.weight)", "sum, wrong := was, error(nil)", "Test_U_Trace_AddAll"},
 	{"a deletion that is decoded inserts", "codec.go",
-		"x.Weight > 0", "x.Weight != 0", "TestCodecChains"},
+		"x.Weight > 0", "x.Weight != 0", "Test_U_Codec_Chains"},
+	{"a table takes another record of the same hash", "table.go",
+		"t.row(int(s.row) - 1); x.hash == h && x.record == r", "t.row(int(s.row) - 1); x.hash == h", "Test_U_Batch_IsAMap"},
+	{"a table forgets its index when it grows", "table.go",
+		"case 2*t.size > len(t.index):\n\t\tt.reindex()", "case 2*t.size > len(t.index):\n\t\tt.index = make([]slot, 2*len(t.index))", "Test_U_Batch_IsAMap"},
+	{"a batch counts the records that came back to 0", "table.go",
+		"b.size - b.zeros", "b.size", "Test_U_Batch_IsAMap"},
 	{"a Z-set keeps records of weight 0", "zset.go",
 		"s == 0 {", "false {", "FuzzZSet"},
 }
 
 // Case X1: a join of streams whose keys have different types does not compile.
-func TestX1TypesOfKeys(t *testing.T) {
+func Test_F_X1_TypesOfKeys(t *testing.T) {
 	out, err := exec.Command("go", "vet", "./testdata/mistyped").CombinedOutput()
 	require.Error(t, err)
 	require.Contains(t, string(out), "type func(int) string")
 }
 
-func TestPlantedFaults(t *testing.T) {
-	files := []string{"go.mod"}
+func Test_F_PlantedFaults(t *testing.T) {
+	files := []string{"go.mod", "go.sum"}
 	for _, pattern := range []string{"*.go", "internal/oracle/*.go"} {
 		matches, err := filepath.Glob(pattern)
 		require.NoError(t, err)

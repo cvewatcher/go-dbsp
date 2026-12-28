@@ -22,7 +22,7 @@ func IndexBy[T, K comparable](s *Stream[T], key func(T) K) *Index[K, T] {
 type indexed[K, T comparable] struct {
 	*trace[K, T]
 	stream *Stream[T]
-	recent map[K][]T // changes of this iteration, when a join asked for them
+	recent *byKey[K] // changes of this iteration, when a join asked for them
 }
 
 // here returns the memory for a join that is being built. It learns the changes
@@ -45,13 +45,27 @@ func (x *Index[K, T]) here() *indexed[K, T] {
 	return at
 }
 
+// byKey finds the rows of a table by key: the last one, then each tells the one before.
+type byKey[K comparable] struct {
+	last   table[K, int]
+	before []int // or -1
+}
+
 // changes gives those of an iteration by key.
-func (at *indexed[K, T]) changes(i int) map[K][]T {
+func (at *indexed[K, T]) changes(i int) *byKey[K] {
 	if at.recent == nil {
-		at.recent = map[K][]T{}
-		for r := range at.stream.changes[i] {
-			k := at.key(r)
-			at.recent[k] = append(at.recent[k], r)
+		z, n := at.stream.changes[i], 0
+		at.recent = &byKey[K]{before: make([]int, z.size)}
+		for x := range z.table.all() {
+			k := at.key(x.record)
+			h := at.high(k, 0)
+			if last := at.recent.last.find(h, k); last != nil {
+				at.recent.before[n], last.value = last.value, n
+			} else {
+				at.recent.before[n] = -1
+				at.recent.last.push(h, k, n)
+			}
+			n++
 		}
 	}
 	return at.recent
@@ -75,8 +89,9 @@ func JoinIndexed[A, B, K, C comparable](a *Index[K, A], b *Index[K, B], merge fu
 	out := newStream[C](a.stream.node.circuit, "join", a.stream.node, b.stream.node)
 	out.node.require(merge != nil)
 
-	// The change of a join is da*b + a*db + da*db (Theorem 3), where a and b are
-	// what they were.
+	// The change of a join is da*b + a*db + da*db, where a and b are what they
+	// were: a join is bilinear, i.e. it behaves like a product. This is Theorem 3
+	// of the paper on DBSP, https://doi.org/10.1007/s00778-025-00922-y.
 	out.node.run = func(i int) error {
 		da, err := a.stream.read(i)
 		if err != nil {
@@ -95,11 +110,11 @@ func JoinIndexed[A, B, K, C comparable](a *Index[K, A], b *Index[K, B], merge fu
 		err = half(db, right, left, func(s B, w int64, r A, m moment) error {
 			return pair(out, i, merge(r, s), w, m)
 		})
-		if err != nil || len(da) == 0 || len(db) == 0 {
+		if err != nil || da.len() == 0 || db.len() == 0 {
 			return err
 		}
 		now := int32(i) // #nosec G115 -- up to lastIteration
-		if len(da) < len(db) {
+		if da.len() < db.len() {
 			return both(db, right, da, left.changes(i), func(s B, w int64, r A, v int64) error {
 				return pair(out, i, merge(r, s), w, moment{now, v})
 			})
@@ -113,18 +128,18 @@ func JoinIndexed[A, B, K, C comparable](a *Index[K, A], b *Index[K, B], merge fu
 
 // half meets the changes of one side with what the other had.
 func half[T, U, K comparable](
-	changes ZSet[T],
+	changes *batch[T],
 	mine *indexed[K, T],
 	theirs *indexed[K, U],
 	meet func(r T, w int64, u U, m moment) error,
 ) error {
-	for r, w := range changes {
-		k := mine.key(r)
+	for x := range changes.all() {
+		k := mine.key(x.record)
 		if err := valid(k); err != nil {
 			return err
 		}
 		for u, m := range theirs.group(k) {
-			if err := meet(r, w, u, m); err != nil {
+			if err := meet(x.record, x.value, u, m); err != nil {
 				return err
 			}
 		}
@@ -134,15 +149,24 @@ func half[T, U, K comparable](
 
 // both meets the changes of the two sides.
 func both[T, U, K comparable](
-	changes ZSet[T],
+	changes *batch[T],
 	mine *indexed[K, T],
-	others ZSet[U],
-	byKey map[K][]U,
+	others *batch[U],
+	by *byKey[K],
 	meet func(r T, w int64, u U, v int64) error,
 ) error {
-	for r, w := range changes {
-		for _, u := range byKey[mine.key(r)] {
-			if err := meet(r, w, u, others[u]); err != nil {
+	for x := range changes.all() {
+		k := mine.key(x.record)
+		last := by.last.find(mine.high(k, 0), k)
+		if last == nil {
+			continue
+		}
+		for n := last.value; n >= 0; n = by.before[n] {
+			u := others.row(n)
+			if u.value == 0 {
+				continue
+			}
+			if err := meet(x.record, x.value, u.record, u.value); err != nil {
 				return err
 			}
 		}
@@ -153,14 +177,11 @@ func both[T, U, K comparable](
 // pair joins a change of iteration i with a record of the other side. A pair
 // exists once both of its records do, hence at the later iteration of the two.
 func pair[C comparable](out *Stream[C], i int, r C, w int64, m moment) error {
-	if err := valid(r); err != nil {
-		return err
-	}
 	p, err := multiply(w, m.weight)
 	if err != nil {
 		return err
 	}
-	return out.emit(max(i, int(m.iteration)), r, p)
+	return out.emitNew(max(i, int(m.iteration)), r, p)
 }
 
 // AntiJoin keeps the records of a whose key has no positive weight in b, the

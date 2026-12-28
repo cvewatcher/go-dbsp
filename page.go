@@ -79,19 +79,19 @@ func insert[S any](s []S, n int, v S) []S {
 
 // insertAll inserts records, each before the entry that where tells. All have the
 // same iteration.
-func (p *page[T]) insertAll(where []int, list []placed[T], iteration int32) {
+func (p *page[T]) insertAll(where []int, list []addition[T]) {
 	if len(where) == 0 {
 		return
 	}
 	p.high = insertAll(p.high, where, func(j int) uint32 { return uint32(list[j].hash >> 32) }) // #nosec G115 -- the half that is left
 	p.records = insertAll(p.records, where, func(j int) T { return list[j].record })
-	if p.iterations == nil && iteration != 0 {
+	if p.iterations == nil && list[0].iteration != 0 {
 		p.iterations = make([]int32, len(p.records)-len(where))
 	}
 	if p.iterations != nil {
-		p.iterations = insertAll(p.iterations, where, func(int) int32 { return iteration })
+		p.iterations = insertAll(p.iterations, where, func(j int) int32 { return list[j].iteration })
 	}
-	if p.weights == nil && slices.ContainsFunc(list, func(x placed[T]) bool { return x.weight != 1 }) {
+	if p.weights == nil && slices.ContainsFunc(list, func(x addition[T]) bool { return x.weight != 1 }) {
 		p.weights = slices.Repeat([]int64{1}, len(p.records)-len(where))
 	}
 	if p.weights != nil {

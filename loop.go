@@ -132,12 +132,12 @@ func (v *Variable[T]) Define(s *Stream[T]) {
 	v.defined = true
 	n := attach(v.Circuit(), "define", s.node)
 	n.name, n.record = v.node.name, v.node.record
-	runDistinct(n, s, func(i int, r T, w int64) error {
+	runDistinct(n, s, func(i int, h uint64, r T, w int64) error {
 		v.loop.moved = true
-		if err := v.emit(i+1, r, w); err != nil {
+		if err := v.emitOnce(i+1, h, r, w); err != nil {
 			return err
 		}
-		return v.result.emit(0, r, w)
+		return v.result.emit(0, h, r, w)
 	})
 }
 

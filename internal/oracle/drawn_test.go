@@ -3,11 +3,13 @@ package oracle
 import (
 	"math/rand/v2"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // The fuzz functions only run their corpus with go test. This one draws more, the
 // same at each run.
-func TestDrawnPrograms(t *testing.T) {
+func Test_U_DrawnPrograms(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	done, unsettled := 0, 0
 	for i := range 4000 {
@@ -24,13 +26,9 @@ func TestDrawnPrograms(t *testing.T) {
 			continue
 		}
 		d, u, err := follow(p, steps)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		done, unsettled = done+d, unsettled+u
 	}
-	if done < 10_000 || unsettled < 100 {
-		t.Errorf("only %d steps settled, and %d did not", done, unsettled)
-	}
-	t.Logf("%d steps settled, %d did not", done, unsettled)
+	require.Greater(t, done, 10_000, "steps that settle")
+	require.Greater(t, unsettled, 100, "steps that do not")
 }
