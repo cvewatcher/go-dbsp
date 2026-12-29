@@ -136,6 +136,9 @@ func (t *trace[K, T]) seekIn(page *page[T], from int, p place) int {
 	if first == len(page.high) || page.high[first] != high {
 		return first
 	}
+	if p == (place{hash: p.hash &^ math.MaxUint32}) {
+		return first // where a key starts
+	}
 	last := len(page.high)
 	if high < math.MaxUint32 {
 		last = page.search(first, high+1)
@@ -303,6 +306,7 @@ const few = 256
 type work[T comparable] struct {
 	fresh []addition[T] // the records that the page does not have
 	where []int         // each goes, before the others are there
+	gone  []int         // the entries that leave
 	sums  []int64       // what each record weighs after its change
 }
 
@@ -401,6 +405,7 @@ func (t *trace[K, T]) fill(n int, list []addition[T], tell func(x addition[T], s
 	fresh := slices.Grow(t.room.fresh[:0], size)
 	where := slices.Grow(t.room.where[:0], size)
 	sums := slices.Grow(t.room.sums[:0], size)
+	gone := t.room.gone[:0]
 	from := 0
 	for _, x := range list {
 		var was int64
@@ -408,8 +413,7 @@ func (t *trace[K, T]) fill(n int, list []addition[T], tell func(x addition[T], s
 		if at := t.find(page, from, x); at >= 0 {
 			was = page.at(at).weight
 			if was+x.weight == 0 {
-				page.remove(at)
-				t.entries--
+				gone = append(gone, at)
 			} else {
 				page.setWeight(at, was+x.weight)
 			}
@@ -423,10 +427,21 @@ func (t *trace[K, T]) fill(n int, list []addition[T], tell func(x addition[T], s
 		}
 		sums = append(sums, sum)
 	}
+	if len(gone) > 0 {
+		slices.Sort(gone) // they are, unless two records have the same hash
+		n := 0
+		for j, at := range where {
+			for n < len(gone) && gone[n] < at {
+				n++
+			}
+			where[j] = at - n
+		}
+		page.removeAll(gone)
+	}
 	page.insertAll(where, fresh)
-	t.entries += len(fresh)
+	t.entries += len(fresh) - len(gone)
 	t.tidy(n, largestPage*3/4)
-	t.room = work[T]{fresh, where, sums}
+	t.room = work[T]{fresh, where, gone, sums}
 	if tell == nil {
 		return err
 	}

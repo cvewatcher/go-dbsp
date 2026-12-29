@@ -125,6 +125,31 @@ func (p *page[T]) remove(n int) {
 	}
 }
 
+// removeAll removes entries, given in order, for the others to move once.
+func (p *page[T]) removeAll(gone []int) {
+	p.high = removeAll(p.high, gone)
+	p.records = removeAll(p.records, gone)
+	if p.iterations != nil {
+		p.iterations = removeAll(p.iterations, gone)
+	}
+	if p.weights != nil {
+		p.weights = removeAll(p.weights, gone)
+	}
+}
+
+func removeAll[S any](s []S, gone []int) []S {
+	end := gone[0]
+	for j, at := range gone {
+		next := len(s)
+		if j+1 < len(gone) {
+			next = gone[j+1]
+		}
+		end += copy(s[end:], s[at+1:next])
+	}
+	clear(s[end:])
+	return s[:end]
+}
+
 // cut returns the entries in several pages.
 func (p *page[T]) cut(parts int) []*page[T] {
 	pages, entries := make([]*page[T], parts), len(p.records)
