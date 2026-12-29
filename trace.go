@@ -524,14 +524,14 @@ func (t *trace[K, T]) sorted(changes *batch[T], now int32) []addition[T] {
 	}
 	// Each now tells where the bucket that follows starts
 	ends := next[:len(next)-1]
-	n = t.circuit.pieces(size)
-	_ = t.circuit.share(n, func(k int) error {
-		first := k * len(ends) / n
+	buckets := t.circuit.pieces(size)
+	_ = t.circuit.share(buckets, func(k int) error {
+		first := k * len(ends) / buckets
 		from := int32(0)
 		if first > 0 {
 			from = ends[first-1]
 		}
-		for _, to := range ends[first : (k+1)*len(ends)/n] {
+		for _, to := range ends[first : (k+1)*len(ends)/buckets] {
 			if to-from > 1 {
 				slices.SortFunc(list[from:to], func(a, b addition[T]) int { return cmp.Compare(a.hash, b.hash) })
 			}
