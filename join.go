@@ -1,6 +1,9 @@
 package dbsp
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 // Index is a stream that is remembered by a key, for joins to find its records.
 // All the joins that read the same Index share this memory, where each [Join]
@@ -24,8 +27,8 @@ func IndexBy[T, K comparable](s *Stream[T], key func(T) K) *Index[K, T] {
 type indexed[K, T comparable] struct {
 	*trace[K, T]
 	stream *Stream[T]
-	lock   sync.Mutex
-	recent *byKey[K] // changes of this iteration, when a join asked for them
+	recent atomic.Pointer[byKey[K]] // changes of this iteration, when a join asked for them
+	lock   sync.Mutex               // to make recent
 }
 
 // here returns the memory for a join that is being built. It learns the changes
@@ -40,10 +43,10 @@ func (x *Index[K, T]) here() *indexed[K, T] {
 	n.name, n.part, n.record = x.stream.node.name, x.stream.node.part, x.stream.node.record
 	at := &indexed[K, T]{trace: newTrace(n, x.key), stream: x.stream}
 	n.remember = func(i int) error {
-		at.recent = nil
+		at.recent.Store(nil)
 		return at.addAll(at.stream.changes[i], i, nil)
 	}
-	n.forget = func() { at.recent = nil }
+	n.forget = func() { at.recent.Store(nil) }
 	x.in[c.loop] = at
 	return at
 }
@@ -58,7 +61,7 @@ type byKey[K comparable] struct {
 func (at *indexed[K, T]) prepare(i int) {
 	at.lock.Lock()
 	defer at.lock.Unlock()
-	if at.recent != nil {
+	if at.recent.Load() != nil {
 		return
 	}
 	changes, n := at.stream.changes[i], 0
@@ -77,7 +80,7 @@ func (at *indexed[K, T]) prepare(i int) {
 	if last := &recent.last; last.index == nil && last.size > unindexed {
 		last.reindex() // before several read it, as find would do it
 	}
-	at.recent = recent
+	at.recent.Store(recent)
 }
 
 // Join gives merge(a, b) for each pair of records with the same key. Its weight
@@ -165,7 +168,7 @@ func both[T, U, K, C comparable](
 	theirs *indexed[K, U],
 	merge func(T, U) C,
 ) error {
-	changes, recent := theirs.stream.changes[i], theirs.recent
+	changes, recent := theirs.stream.changes[i], theirs.recent.Load()
 	k := mine.key(x.record)
 	last := recent.last.find(mine.high(k, 0), k)
 	if last == nil {

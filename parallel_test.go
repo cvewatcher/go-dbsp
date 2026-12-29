@@ -2,8 +2,11 @@ package dbsp_test
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -97,6 +100,90 @@ func Test_U_P3_WorkersFail(t *testing.T) {
 		b := make([]byte, 1<<20)
 		return !strings.Contains(string(b[:runtime.Stack(b, true)]), "helpers).help")
 	}, 5*time.Second, time.Millisecond, "a goroutine is still there")
+}
+
+// Joins that run together share what they need of an index, which the first one makes.
+func Test_U_P1_WorkersShareAnIndex(t *testing.T) {
+	c := dbsp.NewCircuit()
+	require.NoError(t, c.Workers(4))
+	few, many := dbsp.NewSetInput[int](c, "few"), dbsp.NewSetInput[int](c, "many")
+	index := dbsp.IndexBy(few.Stream, func(x int) int { return x })
+	var outs []*dbsp.Output[int]
+	for i := range 4 {
+		records := dbsp.Map(many.Stream, func(x int) int { return x + i })
+		by := dbsp.IndexBy(records, func(x int) int { return x % 100 })
+		pairs := dbsp.JoinIndexed(index, by, func(_, x int) int { return x })
+		outs = append(outs, dbsp.NewOutput(pairs, fmt.Sprint("out ", i)))
+	}
+	require.NoError(t, c.Build())
+
+	// With 9 keys, the last one is what calls for a table: it has to be there before the
+	// joins look for it. Several rounds, as they do not always do so at once.
+	for _, keys := range []int{8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 10} {
+		for x := range 10_000 {
+			require.NoError(t, many.Insert(x))
+		}
+		for x := range keys {
+			require.NoError(t, few.Insert(x))
+		}
+		require.NoError(t, c.Step(t.Context(), enough, ""))
+		for _, out := range outs {
+			require.Len(t, out.Change(), 100*keys)
+		}
+		require.NoError(t, few.Replace(slices.Values([]int{})))
+		require.NoError(t, many.Replace(slices.Values([]int{})))
+		require.NoError(t, c.Step(t.Context(), enough, ""))
+	}
+}
+
+// Weights that are too large in a loop, where many other records change.
+func Test_U_P3_OverflowInLoop(t *testing.T) {
+	type link struct{ from, to int }
+	const most = math.MaxInt64
+	for name, large := range map[string][2]link{
+		"at one iteration":  {{1, -1}, {2, -1}},
+		"at two iterations": {{0, -1}, {1, -1}},
+	} {
+		for _, workers := range []int{1, 4} {
+			t.Run(fmt.Sprintf("%s, %d workers", name, workers), func(t *testing.T) {
+				c := dbsp.NewCircuit()
+				require.NoError(t, c.Workers(workers))
+				links := dbsp.NewInput[link](c, "links")
+				start := dbsp.NewSetInput[int](c, "start")
+				dbsp.NewOutput(dbsp.Loop(c, func(l *dbsp.LoopBody) *dbsp.Stream[int] {
+					reached := dbsp.NewVariable[int](l, "reached")
+					next := dbsp.Join(reached.Stream, links.Stream, func(x int) int { return x },
+						func(l link) int { return l.from }, func(_ int, l link) int { return l.to })
+					reached.Define(dbsp.Plus(start.Stream, next))
+					return reached.Result()
+				}), "out")
+				require.NoError(t, c.Build())
+
+				const size = 5_000
+				for x := 1; x < size; x++ {
+					require.NoError(t, links.Add(link{0, x}, 1))
+					require.NoError(t, links.Add(link{x, x + size}, 1))
+				}
+				require.NoError(t, start.Insert(0))
+				require.NoError(t, c.Step(t.Context(), enough, ""))
+				before := snapshot(t, c)
+
+				require.NoError(t, start.Delete(0))
+				require.NoError(t, c.Step(t.Context(), enough, ""))
+				require.NoError(t, start.Insert(0))
+				for _, l := range large {
+					require.NoError(t, links.Add(l, most))
+				}
+				require.ErrorIs(t, c.Step(t.Context(), enough, ""), dbsp.ErrOverflow)
+
+				for _, l := range large {
+					require.NoError(t, links.Add(l, -most))
+				}
+				require.NoError(t, c.Step(t.Context(), enough, ""))
+				require.Equal(t, before, snapshot(t, c))
+			})
+		}
+	}
 }
 
 func Test_U_V8_LoadTwice(t *testing.T) {

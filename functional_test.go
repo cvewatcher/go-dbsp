@@ -25,7 +25,7 @@ var faults = []struct{ what, file, old, new, target string }{
 	{"an index keeps its changes at iteration 0", "join.go",
 		"at.addAll(at.stream.changes[i], i, nil)", "at.addAll(at.stream.changes[i], 0, nil)", "FuzzLoop"},
 	{"an index gives the changes of the iteration before", "join.go",
-		"at.recent = nil\n\t\treturn", "return", "FuzzLoop"},
+		"at.recent.Store(nil)\n\t\treturn", "return", "FuzzLoop"},
 	{"a join multiplies by one weight only", "join.go",
 		"multiply(w, m.weight)", "multiply(w, 1)", "FuzzCircuit"},
 	{"a distinct does not look at later iterations", "distinct.go",

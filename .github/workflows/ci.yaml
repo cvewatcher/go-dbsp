@@ -31,7 +31,9 @@ jobs:
           COVERAGE: ${{ runner.temp }}/unit
 
       - name: Run them again, on several goroutines
-        run: go test -race -run '^(Test_U_|Example)' . -args -workers 4
+        run: go test -v -race -run '^(Test_U_|Example)' -cover -covermode atomic -coverpkg . . -args -workers 4 -test.gocoverdir="$COVERAGE"
+        env:
+          COVERAGE: ${{ runner.temp }}/unit
 
       - name: Upload the coverage of the unit tests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

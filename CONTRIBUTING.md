@@ -59,7 +59,7 @@ The name of a test starts with what it needs:
 
 Then comes the identifier of the case, if it has one, as in `Test_U_R5_AnotherRoad`. The [README](README.md#requirements) lists the requirements and the cases that assess them.
 
-In CI, the coverage of the module adds up two runs: the unit tests, and the engine of the [benchmarks](benchmarks), built with [`-cover`](https://go.dev/doc/build-cover), while its results are compared with those of other programs.
+In CI, the coverage of the module adds up three runs: the unit tests on one goroutine, then on several, and the engine of the [benchmarks](benchmarks), built with [`-cover`](https://go.dev/doc/build-cover), while its results are compared with those of other programs.
 
 The cases run twice, the second time with `-args -workers 4`. The circuits are small: `internal/tuning` then has them shared from the first record. With `-race`, this is what finds a goroutine that writes where another one reads.
 

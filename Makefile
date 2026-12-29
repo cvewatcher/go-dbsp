@@ -15,7 +15,10 @@ functional:
 
 .PHONY: cover
 cover:
-	go test -run '^(Test_U_|Example|Fuzz)' -coverprofile=cover.out -coverpkg . ./...
+	rm -rf cover && mkdir cover
+	go test -run '^(Test_U_|Example|Fuzz)' -cover -coverpkg . ./... -args -test.gocoverdir="$(CURDIR)/cover"
+	go test -run '^(Test_U_|Example)' -cover -coverpkg . . -args -workers 4 -test.gocoverdir="$(CURDIR)/cover"
+	go tool covdata textfmt -pkg github.com/cvewatcher/go-dbsp -i cover -o cover.out
 	go tool cover -html=cover.out -o cover.html
 
 .PHONY: fuzz
