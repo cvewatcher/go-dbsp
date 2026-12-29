@@ -6,6 +6,7 @@ DRAWS ?= 5
 .PHONY: test
 test:
 	go test -race -run '^(Test_U_|Example|Fuzz)' ./...
+	go test -race -run '^(Test_U_|Example)' . -args -workers 4
 
 # These build programs and copies of the module, in temporary directories.
 .PHONY: functional

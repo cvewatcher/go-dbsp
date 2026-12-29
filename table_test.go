@@ -34,11 +34,12 @@ func Test_U_Batch_IsAMap(t *testing.T) {
 				require.Equal(t, want, got)
 				require.Equal(t, len(want), b.len())
 				for x := range records + 1 {
-					require.Equal(t, want[x] != 0, b.has(weaken(hash(x)), x), "%d", x)
+					found := b.find(weaken(hash(x)), x)
+					require.Equal(t, want[x] != 0, found != nil && found.value != 0, "%d", x)
 				}
 				b.clear()
 				require.Zero(t, b.len())
-				require.False(t, b.has(weaken(hash(0)), 0))
+				require.Nil(t, b.find(weaken(hash(0)), 0))
 			}
 		})
 	}

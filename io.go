@@ -29,7 +29,7 @@ func NewInput[T comparable](c *Circuit, name string) *Input[T] {
 	in.node.run = func(int) error {
 		if in.waiting.len() > 0 {
 			in.changes[0] = in.waiting
-			in.node.gives(0)
+			in.node.fresh = append(in.node.fresh, 0)
 		}
 		return nil
 	}
@@ -100,7 +100,7 @@ func NewSetInput[T comparable](c *Circuit, name string) *SetInput[T] {
 	in.node.refuseInLoop()
 	in.present = newSet[T](in.node)
 	in.node.run = func(int) error {
-		if err := c.visit(in.waiting.size); err != nil {
+		if err := in.node.visit(in.waiting.size); err != nil {
 			return err
 		}
 		for x := range in.waiting.all() {
@@ -117,6 +117,7 @@ func NewSetInput[T comparable](c *Circuit, name string) *SetInput[T] {
 		}
 		return in.present.addAll(in.changes[0], 0, nil)
 	}
+	in.node.asks = func() int { return in.waiting.size }
 	in.node.discard = in.discard
 	return in
 }
@@ -199,10 +200,7 @@ func NewOutput[T comparable](s *Stream[T], name string) *Output[T] {
 		node:   attach(s.node.circuit, "output", s.node),
 	}
 	c := out.node.circuit
-	out.node.run = func(int) error {
-		c.given = append(c.given, out)
-		return nil
-	}
+	out.node.after = func() { c.given = append(c.given, out) }
 	out.node.name, out.node.record = name, typeName[T]()
 	out.node.refuseInLoop()
 	return out

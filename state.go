@@ -150,6 +150,11 @@ func (c *Circuit) Load(s State, read func() (Entry, error)) error {
 
 	count := 0
 	for ; ; count++ {
+		if count%loadedAtOnce == loadedAtOnce-1 {
+			if err := c.loaded(); err != nil {
+				return err
+			}
+		}
 		e, err := read()
 		if errors.Is(err, io.EOF) {
 			break
@@ -160,6 +165,9 @@ func (c *Circuit) Load(s State, read func() (Entry, error)) error {
 		if err := c.load(e); err != nil {
 			return err
 		}
+	}
+	if err := c.loaded(); err != nil {
+		return err
 	}
 	if count != s.Entries {
 		return fmt.Errorf("%w: %d entries instead of %d", ErrState, count, s.Entries)
@@ -174,6 +182,29 @@ func (c *Circuit) Load(s State, read func() (Entry, error)) error {
 	c.rest()
 	c.mark, c.last = s.Mark, Stats{}
 	return nil
+}
+
+// loadedAtOnce is the number of entries that Load reads before it puts them in place: it
+// needs some memory for them.
+const loadedAtOnce = 1 << 18
+
+func (c *Circuit) loaded() error {
+	type loading struct {
+		n *node
+		memory
+	}
+	var all []loading
+	for _, n := range c.nodes {
+		for _, t := range n.traces {
+			all = append(all, loading{n, t})
+		}
+	}
+	return c.share(len(all), func(k int) error {
+		if err := all[k].loaded(); err != nil {
+			return fmt.Errorf("%v: %w", all[k].n, err)
+		}
+		return nil
+	})
 }
 
 func (c *Circuit) load(e Entry) error {

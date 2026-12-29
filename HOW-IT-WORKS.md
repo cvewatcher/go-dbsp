@@ -145,7 +145,35 @@ A table (`table.go`) keeps the hash next to the record:
 
 **What it gives.** Loading takes 4.7 s instead of 7.5, and allocates 2.6 GB instead of 3.6. On the closure of 500 hosts, a change goes from 2.7 to 2.1 ms. Changes of a few records take the same time.
 
+**A list, when nobody needs the sums.** A `Distinct` and a trace sum what they read. If all those that read a join or a `Map` end up there, through operators that treat each record alone, then to sum before is to do it twice. `Build` finds these streams (`lists`): their changes are lists, where a record may come several times. A `Plus` then takes the lists of its inputs as they are, without a copy. On the rules of an attack graph, when 50,000 facts out of 190,000 leave then come back, this takes 11% less time and 24% fewer bytes. Changes of a few records take the same time.
+
 **What it costs.** 250 lines, i.e. an eighth of the module, and hashes that go along with records in the code of the operators. Giving Go maps their size in advance takes three lines, and gives nothing: loading took 7.4 s instead of 7.1.
+
+## Several goroutines
+
+With [`Workers`](README.md#several-goroutines), a large step is shared in two ways.
+
+**Operators that do not depend on each other run together.** Each has a depth: one more than the deepest of those that it reads. Those of the same depth form a wave. What an operator gives is known by its readers once the wave is over, and traces learn what changed once all have run, as they do on one goroutine.
+
+This is not enough. Most circuits are deeper than wide, and one operator often has most of the work: alone, this gives 7 to 13% on 2 cores.
+
+**An operator cuts its own work in pieces.**
+
+- A `Map` or a join gives some changes to each piece, which has a list of its own for its results. They are put together after.
+- A trace is sorted, thus a range of its pages is a trace too. Each piece adds its changes to its pages, and undoing works as before. The cuts are where no two records on both sides have the same hash.
+- What a `Distinct` knows of the step is divided by the first bits of the hash, for each piece to look after its records.
+
+A goroutine that has nothing left to do joins the last job that was opened. An operator that starts when all are busy thus gets help later: without it, half of the gain is lost.
+
+**What it gives.** On 2 cores, on the rules of an attack graph, changing 10,000 or 50,000 facts out of 190,000 takes 21 to 30% less time, and loading them 28%. A change also allocates a quarter more bytes, for the results of the pieces.
+
+**What stays on one goroutine**: giving the results of the pieces to the next operators, which is some 20% of the step here. More cores bring less and less, and this part alone bounds the gain to a factor of 5 on such a circuit. It has been measured on 2 cores only.
+
+**Why 512 records.** This is the least that a piece has (`internal/tuning`), and an operator with less than twice as many stays whole. On changes of 1,000 facts, 256 and 1,024 give the same. With 64, a change allocates 40 to 60% more bytes for nothing. With 4,096, half of the gain is lost.
+
+## Loading a state
+
+`Load` reads entries in any order. Each needs its place among millions, thus a page that is not in the caches. `Load` waits to have 262,144 of them, then adds them as a step adds many changes: sorted, a trace after the other, or several at once with `Workers`. For 2.3 million entries of an attack graph, this takes 0.54 s instead of 0.90, and 0.41 s on 2 goroutines. `Save` takes 0.08 s, plus what you do of each entry.
 
 ## Fewer allocations
 
@@ -179,8 +207,8 @@ A process takes more memory than what the module holds. Go lets garbage grow up 
 
 | | Held after the last change | Most that the process took |
 |---|---|---|
-| this module | 168 MB | 562 MB |
-| Differential Dataflow | 249 MB | 329 MB |
+| this module | 168 MB | 551 MB |
+| Differential Dataflow | 250 MB | 319 MB |
 
 The [guide of the garbage collector](https://go.dev/doc/gc-guide) explains `GOGC` and `GOMEMLIMIT`, which are yours to set.
 

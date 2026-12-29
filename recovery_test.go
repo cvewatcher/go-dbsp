@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -62,11 +63,11 @@ func Test_U_V3_RefusedThenGoesOn(t *testing.T) { // own
 }
 
 func Test_U_V4_PanicThenGoesOn(t *testing.T) { // feldera, own
-	calls := 0
+	var calls atomic.Int32
 	c := dbsp.NewCircuit()
 	in := dbsp.NewSetInput[int](c, "in")
 	out := dbsp.NewOutput(dbsp.Distinct(dbsp.Map(in.Stream, func(x int) int {
-		if calls++; calls == 3 {
+		if calls.Add(1) == 3 {
 			panic("third")
 		}
 		return -x

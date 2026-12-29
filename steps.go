@@ -22,7 +22,7 @@ func Delay[T comparable](s *Stream[T]) *Stream[T] {
 				return err
 			}
 		}
-		changes, err := s.read(0)
+		changes, err := s.read(out.node, 0)
 		if err != nil {
 			return err
 		}
@@ -40,7 +40,7 @@ func Integrate[T comparable](s *Stream[T]) *Stream[T] {
 	c.always = append(c.always, out.node)
 	total := newSet[T](out.node)
 	out.node.run = func(int) error {
-		changes, err := s.read(0)
+		changes, err := s.read(out.node, 0)
 		if err != nil {
 			return err
 		}

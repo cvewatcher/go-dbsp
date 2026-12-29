@@ -19,9 +19,9 @@ var faults = []struct{ what, file, old, new, target string }{
 	{"a pair is given at the iteration of the change", "join.go",
 		"max(i, int(m.iteration))", "i", "FuzzLoop"},
 	{"a join loses the product of the two changes", "join.go",
-		"if err != nil || da.len() == 0", "if true || da.len() == 0", "FuzzCircuit"},
+		"err != nil || da.len() == 0 ||", "true || da.len() == 0 ||", "FuzzCircuit"},
 	{"a join gives the product of the two changes twice", "schedule.go",
-		"if err := n.run(i); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\tfor _, n := range t.ran {\n\t\tc.running = n\n", "if err := n.run(i); err != nil {\n\t\t\treturn err\n\t\t}\n", "FuzzCircuit"},
+		"for _, n := range now {\n", "_ = c.together(now, i, true)\n\t\tfor _, n := range now {\n", "FuzzCircuit"},
 	{"an index keeps its changes at iteration 0", "join.go",
 		"at.addAll(at.stream.changes[i], i, nil)", "at.addAll(at.stream.changes[i], 0, nil)", "FuzzLoop"},
 	{"an index gives the changes of the iteration before", "join.go",
@@ -31,7 +31,7 @@ var faults = []struct{ what, file, old, new, target string }{
 	{"a distinct does not look at later iterations", "distinct.go",
 		"next > i", "false", "FuzzLoop"},
 	{"a distinct sums all the iterations at once", "distinct.go",
-		"d.in.history(h, r, p.iteration, now)", "d.in.history(h, r, p.iteration, lastIteration)", "FuzzLoop"},
+		"e.in.history(h, r, p.iteration, now)", "e.in.history(h, r, p.iteration, lastIteration)", "FuzzLoop"},
 	{"a negative weight counts as present", "distinct.go",
 		"weight > 0", "weight != 0", "FuzzOperator"},
 	{"a distinct forgets the sums that it had reached", "distinct.go",
@@ -39,11 +39,11 @@ var faults = []struct{ what, file, old, new, target string }{
 	{"a distinct forgets what moved during the step", "distinct.go",
 		"p.moved += w", "p.moved = w", "FuzzLoop"},
 	{"a distinct forgets what it gave during the step", "distinct.go",
-		"p.given += int32(give)", "p.given = int32(give)", "FuzzLoop"},
+		"p.given += int32(gives)", "p.given = int32(gives)", "FuzzLoop"},
 	{"a loop ends at the first iteration without change", "loop.go",
 		"l.circuit.stats.Iterations++\n\t\t}", "l.circuit.stats.Iterations++\n\t\t} else {\n\t\t\treturn nil\n\t\t}", "FuzzLoop"},
 	{"an operator does not run again for what it has to examine later", "distinct.go",
-		"d.node.wake(next)\n", "", "FuzzLoop"},
+		"e.again = append(e.again, next)", "", "FuzzLoop"},
 	{"an operator runs before what it reads", "schedule.go",
 		"x < h[up]", "x > h[up]", "FuzzCircuit"},
 	{"only the last operator that reads a stream runs", "schedule.go",
@@ -51,7 +51,7 @@ var faults = []struct{ what, file, old, new, target string }{
 	{"an operator that ran is not undone", "schedule.go",
 		"n.circuit.touched = append(n.circuit.touched, n)", "if n.at%2 == 0 {\n\t\t\tn.circuit.touched = append(n.circuit.touched, n)\n\t\t}", "FuzzUndo"},
 	{"an output keeps the change of the step before", "circuit.go",
-		"out.clear()\n\t}\n\tfor _, out := range c.given {", "_ = out\n\t}\n\tfor _, out := range c.given {", "FuzzCircuit"},
+		"out.clear()\n\t}\n\tc.take()", "_ = out\n\t}\n\tc.take()", "FuzzCircuit"},
 	{"a set input counts an insertion twice", "io.go",
 		"x.value == in.present.has(x.hash, x.record)", "!x.value && !in.present.has(x.hash, x.record)", "FuzzCircuit"},
 	{"a reduce forgets to withdraw", "reduce.go",
@@ -60,12 +60,26 @@ var faults = []struct{ what, file, old, new, target string }{
 		"append(t.lists, t.added) {", "append(t.lists, t.added[:max(0, len(t.added)-1)]) {", "FuzzUndo"},
 	{"an undone step leaves what many changes added", "trace.go",
 		"range append(t.lists, t.added) {", "range [][]addition[T]{t.added} {", "Test_U_Trace_AddAllStops"},
+	{"records of the same hash are in two pieces", "trace.go",
+		"!t.apart(nextPage)", "nextPage == 0", "Test_U_Trace_AddAll"},
+	{"pieces lose what they have to undo", "trace.go",
+		"t.lists = append(t.lists, p.lists...)", "", "Test_U_Trace_AddAllStops"},
+	{"a goroutine does not say what it visited", "stream.go",
+		"return part.node.tell()", "return nil", "FuzzWorkers"},
+	{"a goroutine gives what it found later to no one", "stream.go",
+		"for _, i := range part.node.fresh {", "for _, i := range part.node.fresh[:min(1, len(part.node.fresh))] {", "FuzzWorkers"},
+	{"an error of a goroutine is lost", "parallel.go",
+		"j.failed, j.err = k, err", "j.failed = k", "FuzzWorkers"},
+	{"a panic of a goroutine is lost", "parallel.go",
+		"j.fault = r", "_ = r", "Test_U_P3_WorkersFail"},
+	{"records are loaded twice at once", "trace.go",
+		"if t.latest[k].record == x.record {", "if false {", "Test_U_V8_LoadTwice"},
 	{"a step that fails leaves records to examine", "distinct.go",
-		"clear(d.later)", "", "FuzzUndo"},
+		"clear(e.later)", "", "FuzzUndo"},
 	{"a history keeps entries of weight 0", "trace.go",
 		"m.weight+w == 0", "false", "FuzzHistory"},
 	{"a state is loaded at iteration 0", "trace.go",
-		"w, int32(i)}); was", "w, 0}); was", "FuzzRestore"},
+		"t.addAll(entries, i,", "t.addAll(entries, min(i, 0),", "FuzzRestore"},
 	{"the second trace of an operator is not saved", "state.go",
 		"for j, t := range n.traces {", "for j, t := range n.traces[:min(1, len(n.traces))] {", "FuzzRestore"},
 	{"changes that wait are lost by grouping", "io.go",
@@ -101,7 +115,7 @@ func Test_F_X1_TypesOfKeys(t *testing.T) {
 
 func Test_F_PlantedFaults(t *testing.T) {
 	files := []string{"go.mod", "go.sum"}
-	for _, pattern := range []string{"*.go", "internal/oracle/*.go"} {
+	for _, pattern := range []string{"*.go", "internal/*/*.go"} {
 		matches, err := filepath.Glob(pattern)
 		require.NoError(t, err)
 		files = append(files, matches...)
@@ -110,6 +124,7 @@ func Test_F_PlantedFaults(t *testing.T) {
 		t.Run(strings.ReplaceAll(f.what, " ", "_"), func(t *testing.T) {
 			dir := t.TempDir()
 			require.NoError(t, os.MkdirAll(filepath.Join(dir, "internal", "oracle"), 0o700))
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "internal", "tuning"), 0o700))
 			for _, name := range files {
 				b, err := os.ReadFile(name)
 				require.NoError(t, err)

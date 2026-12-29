@@ -10,7 +10,7 @@ make plot                # draws both, in res/
 bin/campaign -only 'closure/topology=star'   # from here, once built
 ```
 
-It needs Go, and Rust from the version that the crate `dbsp` asks for. `benchmarks/results.txt` then holds the times in the format of the benchmarks of Go: [`benchstat`](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat) compares two of these files, e.g. before and after a change of the library. The medians are printed, and those that the README of the module gives are in `results/`: `2026-12-28.tsv` for the small setups, and `2026-12-28-platform.tsv` for the large ones.
+It needs Go, and Rust from the version that the crate `dbsp` asks for. `benchmarks/results.txt` then holds the times in the format of the benchmarks of Go: [`benchstat`](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat) compares two of these files, e.g. before and after a change of the library. The medians are printed, and those that the README of the module gives are in `results/`: `2026-12-29.tsv` for the small setups, and `2026-12-29-platform.tsv` for the large ones.
 
 | Engine | Conditions |
 |---|---|
@@ -66,9 +66,9 @@ The platform varies something else: the number of services, from 1,000 to 300,00
 
 ## What it shows
 
-- **On the attack graph**, the library is the fastest in 270 cases of 300. Differential Dataflow is in the 30 others, of which 26 are in setups where all hosts have the same vulnerabilities, when one is withdrawn or published. Among the three libraries, it allocates the fewest bytes and holds the least memory in all.
-- **Times follow the records that move**, and the parameters act through them. Without diversity, withdrawing a vulnerability moves 3,380 records on the subnetworks, instead of 32, and takes the library 3.2 ms instead of 0.089 ms. With most vulnerabilities on a few hosts, a link that is cut moves 10 records instead of 40.
-- **On the closure**, no engine wins everywhere. `ddflow-go` is the fastest to add a link, and among the slowest to remove one from a dense graph, where it starts again from each host that reached it: 44 ms on the mesh, for 0.080 ms to put the link back. The three engines that follow the theory take close times both ways.
+- **On the attack graph**, the library is the fastest in 278 cases of 300. Differential Dataflow is in the 22 others: all are in setups where hosts have the same vulnerabilities, when one is withdrawn or published. Among the three libraries, it allocates the fewest bytes and holds the least memory in all.
+- **Times follow the records that move**, and the parameters act through them. Without diversity, withdrawing a vulnerability moves 3,380 records on the subnetworks, instead of 32, and takes the library 2.7 ms instead of 0.065 ms. With most vulnerabilities on a few hosts, a link that is cut moves 10 records instead of 40.
+- **On the closure**, no engine wins everywhere. `ddflow-go` is the fastest to add a link, and among the slowest to remove one from a dense graph, where it starts again from each host that reached it: 35 ms on the mesh, for 0.082 ms to put the link back. The three engines that follow the theory take close times both ways.
 - **The hardest graphs have 2 to 4 links by host**, and the densest ones are easier. Paths are long there, and a link often has no substitute. At 8 links by host, cutting one takes the library less time than at 2.
 - **A central host** is the worst change of all: when the center of a star leaves, all engines lose to a computation from scratch.
 
@@ -76,15 +76,15 @@ On the platform, when statements reject 20% of the vulnerabilities:
 
 | Services | Facts, given and derived | Loading: `dbsp-go`, `differential`, `scratch` | Median change | Peak | Held |
 |---|---|---|---|---|---|
-| 10,000 | 0.3 million | 0.32 s, 0.19 s, 0.013 s | 0.047 ms, 0.86 ms, 0.74 ms | 66 MB, 42 MB, 21 MB | 17 MB, 31 MB, 4 MB |
-| 100,000 | 3 million | 5.3 s, 2.9 s, 1.0 s | 0.044 ms, 0.67 ms, 316 ms | 0.54 GB, 0.33 GB, 0.16 GB | 168 MB, 251 MB, 35 MB |
-| 300,000 | 10 million | 24 s, 12 s, 4.9 s | 0.042 ms, 0.94 ms, 766 ms | 1.6 GB, 1.0 GB, 0.55 GB | 488 MB, 748 MB, 101 MB |
+| 10,000 | 0.3 million | 0.25 s, 0.17 s, 0.010 s | 0.047 ms, 0.62 ms, 0.47 ms | 70 MB, 44 MB, 24 MB | 17 MB, 31 MB, 4 MB |
+| 100,000 | 3 million | 5.1 s, 3.6 s, 0.91 s | 0.048 ms, 0.73 ms, 326 ms | 0.55 GB, 0.32 GB, 0.19 GB | 168 MB, 250 MB, 35 MB |
+| 300,000 | 10 million | 20 s, 15 s, 5.6 s | 0.050 ms, 0.76 ms, 883 ms | 1.4 GB, 1.0 GB, 0.50 GB | 488 MB, 741 MB, 101 MB |
 
 The median is over the 18 kinds of change, each being the median of its steps.
 
-- **The size of the consequence decides**, and not that of the platform. The library is faster than Differential Dataflow for the 18 kinds of change, at each of these sizes. When 80% are rejected, it is for all but one: a dependency updated at 100,000 services takes 1.4 ms instead of 1.2.
-- **A vulnerability on a very used library** is the worst event: 0.25 s for half of them at 100,000 services, and up to 0.74 s. At 300,000, the worst took 2.7 s, against 2.5 s for Differential Dataflow. Computing again is then faster.
-- **Rules cost little.** With 514 rules on 10,000 services, the median change takes 0.10 ms, against 14 ms for Differential Dataflow. The module holds 18 MB instead of 17, since the joins share their indexes.
+- **The size of the consequence decides**, and not that of the platform. The library is faster than Differential Dataflow for the 18 kinds of change, at each of these sizes, and when 80% are rejected too.
+- **A vulnerability on a very used library** is the worst event: 0.27 s for half of them at 100,000 services, and up to 0.72 s. At 300,000, the worst took 2.4 s, against 2.9 s for Differential Dataflow. Computing again is then faster.
+- **Rules cost little.** With 514 rules on 10,000 services, the median change takes 0.12 ms, against 8.9 ms for Differential Dataflow. The module holds 19 MB instead of 17, since the joins share their indexes.
 - **The program by hand is hard to beat when the attacker goes nowhere**: it only looks at the services that he reaches. With 80% of the vulnerabilities rejected, it takes 6 ms on 100,000 services.
 
 The other graphs hold in the memory of one processor, and the engines in Rust are made for more data and more threads than this. They pay here for what they do not use. The networks are drawn, not observed: they tell how an engine reacts to a parameter, and not what it would do on yours.

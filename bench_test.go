@@ -3,7 +3,9 @@ package dbsp_test
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -225,5 +227,65 @@ func benchmarkRecords[N comparable](b *testing.B, name func(int) N) {
 		if err := c.Step(b.Context(), enough, ""); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// Large steps, on one goroutine and on several: a closure is loaded, then loses a tenth of
+// its edges and gets them back.
+func BenchmarkWorkers(b *testing.B) {
+	r := rand.New(rand.NewPCG(1, 1))
+	const nodes = 20_000
+	edges := make([]fact, 0, nodes)
+	for range nodes {
+		edges = append(edges, fact{r.IntN(nodes), r.IntN(nodes)})
+	}
+	for _, n := range []int{1, 2, 4, 8} {
+		if n > 1 && n > runtime.GOMAXPROCS(0) {
+			break
+		}
+		loaded := func(b *testing.B) *graph[fact] {
+			g := newGraph(b, closureOf)
+			require.NoError(b, g.Workers(n))
+			require.NoError(b, g.edges.Insert(edges...))
+			require.NoError(b, g.Step(b.Context(), 100*enough, ""))
+			return g
+		}
+		b.Run(fmt.Sprintf("load/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				loaded(b)
+			}
+		})
+		b.Run(fmt.Sprintf("change/%d", n), func(b *testing.B) {
+			g := loaded(b)
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				set := g.edges.Insert
+				if i%2 == 0 {
+					set = g.edges.Delete
+				}
+				require.NoError(b, set(edges[:nodes/10]...))
+				require.NoError(b, g.Step(b.Context(), 100*enough, ""))
+			}
+		})
+		b.Run(fmt.Sprintf("restore/%d", n), func(b *testing.B) {
+			g := loaded(b)
+			state, err := g.State()
+			require.NoError(b, err)
+			entries := make([]dbsp.Entry, 0, state.Entries)
+			require.NoError(b, g.Save(func(e dbsp.Entry) error { entries = append(entries, e); return nil }))
+			b.ReportAllocs()
+			for b.Loop() {
+				next := 0
+				require.NoError(b, g.Load(state, func() (dbsp.Entry, error) {
+					if next == len(entries) {
+						return dbsp.Entry{}, io.EOF
+					}
+					next++
+					return entries[next-1], nil
+				}))
+			}
+			b.ReportMetric(float64(len(entries)), "entries")
+		})
 	}
 }

@@ -1,13 +1,26 @@
 package dbsp_test
 
 import (
+	"flag"
 	"io"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/cvewatcher/go-dbsp"
+	"github.com/cvewatcher/go-dbsp/internal/tuning"
 )
+
+// workers runs the whole catalogue on several goroutines, however small its circuits are.
+var workers = flag.Int("workers", 1, "goroutines of each step")
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if tuning.Workers = *workers; tuning.Workers > 1 {
+		tuning.Worth = 1
+	}
+	m.Run()
+}
 
 // enough is a budget for every test that settles. It bounds the memory that a
 // faulty library may take.

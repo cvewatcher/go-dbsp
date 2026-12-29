@@ -27,14 +27,18 @@ import (
 //
 // It notes what a step adds, so that a step that fails can be undone.
 type trace[K, T comparable] struct {
+	circuit *Circuit
 	key     func(T) K
 	hash    func(T) uint64         // of a record, as everywhere in the circuit
 	high    func(K, uint64) uint64 // whose high half comes first in the order: see newTrace
 	pages   []*page[T]
 	entries int
 	added   []addition[T]
-	lists   [][]addition[T] // the same, when many come at once
+	lists   [][]addition[T]   // the same, when many come at once
+	latest  []addition[T]     // the last of them
+	loading map[int]*batch[T] // by iteration: see load
 	room    work[T]
+	few     batch[T] // changes that are summed
 }
 
 // addition is a change with its place in a trace.
@@ -44,6 +48,8 @@ type addition[T comparable] struct {
 	weight    int64
 	iteration int32
 }
+
+func (x addition[T]) place() place { return place{x.hash, x.iteration} }
 
 // moment is the weight that a record has at an iteration. It is never 0.
 type moment struct {
@@ -69,9 +75,10 @@ func (a place) before(b place) bool {
 func newTrace[K, T comparable](n *node, key func(T) K) *trace[K, T] {
 	seed := n.circuit.seed
 	t := &trace[K, T]{
-		key:  key,
-		hash: func(r T) uint64 { return hashOf(seed, r) },
-		high: func(k K, _ uint64) uint64 { return hashOf(seed, k) },
+		circuit: n.circuit,
+		key:     key,
+		hash:    func(r T) uint64 { return hashOf(seed, r) },
+		high:    func(k K, _ uint64) uint64 { return hashOf(seed, k) },
 	}
 	n.traces = append(n.traces, t)
 	return t
@@ -318,7 +325,11 @@ type work[T comparable] struct {
 // move once for all of them.
 func (t *trace[K, T]) addAll(changes *batch[T], i int, tell func(x addition[T], sum int64) error) error {
 	now := int32(i) // #nosec G115 -- up to lastIteration
-	if changes.len() < few {
+	if changes.len() < few && t.circuit.pieces(changes.len()) == 1 {
+		changes, err := changes.summed(&t.few)
+		if err != nil {
+			return err
+		}
 		for x := range changes.all() {
 			a := addition[T]{t.place(x.hash, x.record), x.record, x.value, now}
 			t.added = append(t.added, a)
@@ -329,16 +340,31 @@ func (t *trace[K, T]) addAll(changes *batch[T], i int, tell func(x addition[T], 
 		return nil
 	}
 	list := t.sorted(changes, now)
+	if changes.list {
+		var err error
+		if list, err = summed(list); err != nil {
+			return err
+		}
+	}
+	t.latest = list
+	if n := t.circuit.pieces(len(list)); n > 1 {
+		return t.addPieces(list, n, tell)
+	}
+	return t.addSorted(list, tell)
+}
+
+// addSorted adds changes that are in the order of the entries.
+func (t *trace[K, T]) addSorted(list []addition[T], tell func(x addition[T], sum int64) error) error {
 	if len(t.pages) == 0 {
 		t.pages = append(t.pages, &page[T]{})
 	}
 	all, last := list, len(t.lists)
 	t.lists = append(t.lists, nil)
 	for len(list) > 0 {
-		n, here := t.pageOf(place{list[0].hash, now}), min(len(list), largestPage)
+		n, here := t.pageOf(list[0].place()), min(len(list), largestPage)
 		if n+1 < len(t.pages) {
 			next := t.pages[n+1].from
-			here = sort.Search(here, func(j int) bool { return !place{list[j].hash, now}.before(next) })
+			here = sort.Search(here, func(j int) bool { return !list[j].place().before(next) })
 		}
 		here = max(here, 1) // none when the entry may be in the next page
 		t.lists[last] = all[:len(all)-len(list)+here]
@@ -356,37 +382,184 @@ func (t *trace[K, T]) addAll(changes *batch[T], i int, tell func(x addition[T], 
 	return nil
 }
 
+// addPieces is addSorted by several goroutines: a range of pages is a trace by itself.
+func (t *trace[K, T]) addPieces(list []addition[T], n int, tell func(x addition[T], sum int64) error) error {
+	pieces, told := t.cut(list, n), tell != nil
+	err := t.gather(pieces, func(p *piece[K, T]) error {
+		if !told {
+			return p.addSorted(p.list, nil)
+		}
+		p.sums = make([]int64, 0, len(p.list))
+		return p.addSorted(p.list, func(_ addition[T], sum int64) error {
+			p.sums = append(p.sums, sum)
+			return nil
+		})
+	})
+	if err != nil || !told {
+		return err
+	}
+	for _, p := range pieces {
+		for j, x := range p.list {
+			if err := tell(x, p.sums[j]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// piece is a range of the pages of a trace, with the changes that go there.
+type piece[K, T comparable] struct {
+	trace[K, T]
+	list []addition[T]
+	sums []int64
+}
+
+// cut returns the pages and the changes in at most n pieces. Entries of the same hash
+// stay together.
+func (t *trace[K, T]) cut(list []addition[T], n int) []*piece[K, T] {
+	var pieces []*piece[K, T]
+	pages, change := 0, 0 // that have their piece
+	until := func(nextPage, next int) {
+		p := &piece[K, T]{list: list[change:next]}
+		p.trace = trace[K, T]{circuit: t.circuit, key: t.key, hash: t.hash, high: t.high}
+		p.pages = slices.Clone(t.pages[pages:nextPage])
+		for _, page := range p.pages {
+			p.entries += len(page.records)
+		}
+		if len(p.pages) == 0 {
+			p.pages = append(p.pages, &page[T]{from: place{hash: p.list[0].hash}})
+		}
+		pieces = append(pieces, p)
+		pages, change = nextPage, next
+	}
+	for k := 1; k < n; k++ {
+		at := list[k*len(list)/n].hash
+		nextPage := 0
+		if len(t.pages) > 0 {
+			nextPage = t.pageOf(place{hash: at})
+			for nextPage < len(t.pages) && !t.apart(nextPage) {
+				nextPage++
+			}
+			if nextPage == len(t.pages) {
+				break
+			}
+			at = t.pages[nextPage].from.hash
+		}
+		next := sort.Search(len(list), func(j int) bool { return list[j].hash >= at })
+		if next > change && next < len(list) {
+			until(nextPage, next)
+		}
+	}
+	until(len(t.pages), len(list))
+	return pieces
+}
+
+// apart tells whether no entry of a page has the hash of one of the page before.
+func (t *trace[K, T]) apart(n int) bool {
+	if n == 0 {
+		return false
+	}
+	before := t.pages[n-1].records
+	last := before[len(before)-1]
+	return t.place(t.hash(last), last) < t.pages[n].from.hash
+}
+
+// gather works on pieces, then puts them back, even after an error or a panic: their
+// pages have changed, and undo needs them all.
+func (t *trace[K, T]) gather(pieces []*piece[K, T], work func(*piece[K, T]) error) error {
+	defer func() {
+		t.pages, t.entries = nil, 0
+		for _, p := range pieces {
+			for _, page := range p.pages {
+				if len(page.records) > 0 {
+					t.pages = append(t.pages, page)
+				}
+			}
+			t.entries += p.entries
+			t.lists = append(t.lists, p.lists...)
+		}
+		if len(t.pages) > 0 {
+			t.pages[0].from = place{}
+		}
+	}()
+	return t.circuit.share(len(pieces), func(k int) error { return work(pieces[k]) })
+}
+
 // sorted gives changes in the order of their hashes. These are spread evenly: the
 // first bits put each change close to its place, and little is left to sort.
 func (t *trace[K, T]) sorted(changes *batch[T], now int32) []addition[T] {
 	size := changes.len()
 	shift := 64 - max(1, bits.Len(uint(size))-2) // for 2 to 4 changes by bucket
 	next := make([]int32, 1<<(64-shift)+1)
-	hashes := make([]uint64, 0, size)
-	for x := range changes.all() {
-		h := t.place(x.hash, x.record)
-		hashes = append(hashes, h)
-		next[h>>shift+1]++
+	hashes := make([]uint64, changes.size)
+	parts := t.circuit.pieces(changes.size)
+	_ = t.circuit.share(parts, func(k int) error {
+		n := k * changes.size / parts
+		for x := range changes.between(n, (k+1)*changes.size/parts) {
+			hashes[n] = t.place(x.hash, x.record)
+			n++
+		}
+		return nil
+	})
+	n := 0
+	for x := range changes.table.all() {
+		if x.value != 0 {
+			next[hashes[n]>>shift+1]++
+		}
+		n++
 	}
 	for i := range len(next) - 1 {
 		next[i+1] += next[i]
 	}
-	list, n := make([]addition[T], size), 0
-	for x := range changes.all() {
+	list := make([]addition[T], size)
+	n = 0
+	for x := range changes.table.all() {
 		h := hashes[n]
-		n++
+		if n++; x.value == 0 {
+			continue
+		}
 		list[next[h>>shift]] = addition[T]{h, x.record, x.value, now}
 		next[h>>shift]++
 	}
 	// Each now tells where the bucket that follows starts
-	from := int32(0)
-	for _, to := range next[:len(next)-1] {
-		if to-from > 1 {
-			slices.SortFunc(list[from:to], func(a, b addition[T]) int { return cmp.Compare(a.hash, b.hash) })
+	ends := next[:len(next)-1]
+	n = t.circuit.pieces(size)
+	_ = t.circuit.share(n, func(k int) error {
+		first := k * len(ends) / n
+		from := int32(0)
+		if first > 0 {
+			from = ends[first-1]
 		}
-		from = to
-	}
+		for _, to := range ends[first : (k+1)*len(ends)/n] {
+			if to-from > 1 {
+				slices.SortFunc(list[from:to], func(a, b addition[T]) int { return cmp.Compare(a.hash, b.hash) })
+			}
+			from = to
+		}
+		return nil
+	})
 	return list
+}
+
+// summed puts together the changes of the same record, which are close: they have the
+// same hash.
+func summed[T comparable](list []addition[T]) (_ []addition[T], err error) {
+	n := 0
+next:
+	for _, x := range list {
+		for j := n - 1; j >= 0 && list[j].hash == x.hash; j-- {
+			if list[j].record == x.record {
+				if list[j].weight, err = add(list[j].weight, x.weight); err != nil {
+					return nil, err
+				}
+				continue next
+			}
+		}
+		list[n] = x
+		n++
+	}
+	return slices.DeleteFunc(list[:n], func(x addition[T]) bool { return x.weight == 0 }), nil
 }
 
 func (t *trace[K, T]) addOne(x addition[T], tell func(x addition[T], sum int64) error) error {
@@ -409,7 +582,7 @@ func (t *trace[K, T]) fill(n int, list []addition[T], tell func(x addition[T], s
 	from := 0
 	for _, x := range list {
 		var was int64
-		from = t.seekIn(page, from, place{x.hash, x.iteration})
+		from = t.seekIn(page, from, x.place())
 		if at := t.find(page, from, x); at >= 0 {
 			was = page.at(at).weight
 			if was+x.weight == 0 {
@@ -472,6 +645,7 @@ type memory interface {
 	size() int
 	save(func(record any, iteration int, weight int64) error) error
 	load(record any, iteration int, weight int64) error
+	loaded() error
 	empty() (restore func())
 }
 
@@ -484,7 +658,17 @@ func (t *trace[K, T]) commit() {
 	if cap(t.added) > 4*len(t.added)+64 {
 		t.added = nil
 	}
-	t.added, t.lists, t.room = t.added[:0], nil, work[T]{}
+	t.added, t.lists, t.latest, t.room = t.added[:0], nil, nil, work[T]{}
+	t.settle()
+}
+
+// settle forgets what was summed, and its space if there was a lot.
+func (t *trace[K, T]) settle() {
+	if t.few.size > unindexed {
+		t.few = batch[T]{}
+	} else {
+		t.few.clear()
+	}
 }
 
 // undo adds the opposites. A sum may overflow on the way, and comes back all the
@@ -497,6 +681,7 @@ func (t *trace[K, T]) undo() {
 		}
 	}
 	t.added, t.lists, t.room = nil, nil, work[T]{}
+	t.settle()
 }
 
 func (t *trace[K, T]) save(each func(any, int, int64) error) error {
@@ -508,6 +693,7 @@ func (t *trace[K, T]) save(each func(any, int, int64) error) error {
 	return nil
 }
 
+// load only checks an entry, and leaves it for loaded.
 func (t *trace[K, T]) load(record any, i int, w int64) error {
 	r, ok := record.(T)
 	if !ok {
@@ -525,8 +711,39 @@ func (t *trace[K, T]) load(record any, i int, w int64) error {
 	if w == 0 || w == math.MinInt64 {
 		return fmt.Errorf("%w: weight %d", ErrState, w)
 	}
-	if was := t.change(addition[T]{t.place(t.hash(r), r), r, w, int32(i)}); was != 0 { // #nosec G115 -- checked above
-		return fmt.Errorf("%w: a record comes twice at iteration %d", ErrState, i)
+	if t.loading[i] == nil {
+		if t.loading == nil {
+			t.loading = map[int]*batch[T]{}
+		}
+		t.loading[i] = &batch[T]{}
+	}
+	t.loading[i].push(t.hash(r), r, w)
+	return nil
+}
+
+// loaded puts the entries in their places. Many at once take less time than one by one,
+// since they come in any order.
+func (t *trace[K, T]) loaded() error {
+	defer func() { t.loading = nil; t.commit() }()
+	for i, entries := range t.loading {
+		twice := fmt.Errorf("%w: a record comes twice at iteration %d", ErrState, i)
+		err := t.addAll(entries, i, func(x addition[T], sum int64) error {
+			if sum != x.weight {
+				return twice
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for j, x := range t.latest {
+			for k := j - 1; k >= 0 && t.latest[k].hash == x.hash; k-- {
+				if t.latest[k].record == x.record {
+					return twice
+				}
+			}
+		}
+		t.commit()
 	}
 	return nil
 }
@@ -534,5 +751,5 @@ func (t *trace[K, T]) load(record any, i int, w int64) error {
 func (t *trace[K, T]) empty() func() {
 	pages, entries := t.pages, t.entries
 	t.pages, t.entries = nil, 0
-	return func() { t.pages, t.entries = pages, entries }
+	return func() { t.pages, t.entries, t.loading = pages, entries, nil }
 }

@@ -12,7 +12,7 @@ Please report security issues as [SECURITY.md](SECURITY.md) says.
 
 [HOW-IT-WORKS.md](HOW-IT-WORKS.md) tells why the code is so, with figures. Here is what to know before changing it.
 
-A **stream** carries the changes of a relation during a step. An **operator** reads streams and emits on its own. Operators run in the order in which they were built, once per step, or once per iteration in a loop.
+A **stream** carries the changes of a relation during a step. An **operator** reads streams and emits on its own. Operators run once per step, or once per iteration in a loop, after those that they read. Those of the same depth do not read each other: they form a wave.
 
 **An iteration is the only time that is kept.** DBSP gives two times to a change, its step and its iteration. The next step only compares with the present, so that past steps are summed. The iteration has to stay: when an edge disappears, a pair found at iteration 2 through it may still be found at iteration 5 by another road. A record thus has a **history**: its weights by iteration, most often a single one. Outside of loops, the iteration is always 0, and the operators are the same.
 
@@ -28,6 +28,8 @@ Two rules follow, and most of the difficulty is there:
 **Many changes are added together** (`addAll`): sorted by hash, those of a page follow each other, while this page is in the caches of the processor. The programs of the fuzz functions are too small for it: to fuzz this path, set `few` to 1 in `trace.go`.
 
 **The changes of a step are in tables** (`table.go`), and not in Go maps. A table keeps the hash of each record, which follows it from operator to operator and up to its place in a trace: an operator that gives a record as it came passes its hash too. `emitOnce` is for operators that cannot give a record twice, and spares a search. To fuzz tables that grow, lower `partSize` and `unindexed`.
+
+**Goroutines only share what does not change** (`parallel.go`). The operators of a wave run together. Each writes its own streams and traces, and its readers are woken once the wave is over (`tells`). Inside an operator, a work is cut in pieces: some changes for `split`, a range of pages for `addPieces`, a range of hashes for `runTogether`. Each piece has its own place to write to, and the pieces are put together in their order: this is why results and `Stats` do not depend on who did what. Whatever a piece stops on, the others end before the step does.
 
 **A join reads what was there before the iteration**, plus the changes of the other side. Indexes learn these changes once all operators have run (`remember`). This is what lets several joins share an `Index`.
 
@@ -59,6 +61,8 @@ Then comes the identifier of the case, if it has one, as in `Test_U_R5_AnotherRo
 
 In CI, the coverage of the module adds up two runs: the unit tests, and the engine of the [benchmarks](benchmarks), built with [`-cover`](https://go.dev/doc/build-cover), while its results are compared with those of other programs.
 
+The cases run twice, the second time with `-args -workers 4`. The circuits are small: `internal/tuning` then has them shared from the first record. With `-race`, this is what finds a goroutine that writes where another one reads.
+
 The fuzz functions draw a circuit and its changes from bytes, and compare it with an evaluation from scratch that shares no code with the library. When one fails, Go writes the input under `internal/oracle/testdata/fuzz`. Keep this file: it is a test from now on.
 
 In CI, [ClusterFuzzLite](https://google.github.io/clusterfuzzlite/) runs the same functions, on each pull request and each night. It compiles `internal/oracle/fuzz_test.go` alone, with a `testing` package of its own: this file only holds the fuzz functions, and what they call returns errors. Their first inputs are written by `internal/oracle/corpus`. The corpus is kept in `cvewatcher/fuzzing`, for which the secret `PERSONAL_ACCESS_TOKEN` gives access.
@@ -71,4 +75,5 @@ In CI, [ClusterFuzzLite](https://google.github.io/clusterfuzzlite/) runs the sam
 | `FuzzSplit` | how changes are grouped in steps does not alter their sum |
 | `FuzzHistory` | the circuit remembers what a new one would, given the present facts |
 | `FuzzUndo` | a step that fails moves nothing, and then succeeds for the same work |
+| `FuzzWorkers` | the same as `FuzzUndo`, and a circuit on 4 goroutines is always like one that has a single one |
 | `FuzzRestore` | a circuit saved and loaded goes on like the first |

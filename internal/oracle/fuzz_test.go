@@ -83,6 +83,18 @@ func FuzzUndo(f *testing.F) {
 	})
 }
 
+func FuzzWorkers(f *testing.F) {
+	for _, b := range Programs() {
+		f.Add(b, true, uint64(1))
+		f.Add(b, false, uint64(1))
+	}
+	f.Fuzz(func(t *testing.T, b []byte, loop bool, seed uint64) {
+		if err := Workers(b, loop, seed); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func FuzzRestore(f *testing.F) {
 	for _, b := range Programs() {
 		f.Add(b, true, uint8(2))

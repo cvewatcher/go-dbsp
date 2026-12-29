@@ -1,6 +1,9 @@
 package dbsp
 
-import "iter"
+import (
+	"iter"
+	"slices"
+)
 
 // table is the map of a step: it holds the changes of a stream, and what operators
 // note of a record until the step ends.
@@ -44,6 +47,23 @@ func (t *table[T, V]) all() iter.Seq[*row[T, V]] {
 				if !yield(&part[i]) {
 					return
 				}
+			}
+		}
+	}
+}
+
+// between gives some of the rows, by their number.
+func (t *table[T, V]) between(from, to int) iter.Seq[*row[T, V]] {
+	return func(yield func(*row[T, V]) bool) {
+		for _, part := range t.parts {
+			for i := max(0, from); i < min(to, len(part)); i++ {
+				if !yield(&part[i]) {
+					return
+				}
+			}
+			from, to = from-len(part), to-len(part)
+			if to <= 0 {
+				return
 			}
 		}
 	}
@@ -129,9 +149,13 @@ func (t *table[T, V]) clear() {
 
 // batch holds the changes of a stream in an iteration. A record that comes back to 0 keeps
 // its row, for the others to stay where they are.
+//
+// In a stream that is a list, a record may come several times: see node.list.
 type batch[T comparable] struct {
 	table[T, int64]
-	zeros int
+	zeros  int
+	list   bool
+	shares bool // some of its parts belong to others
 }
 
 func (b *batch[T]) len() int {
@@ -155,17 +179,14 @@ func (b *batch[T]) all() iter.Seq[*row[T, int64]] {
 	}
 }
 
-// has tells whether the weight of r is not 0.
-func (b *batch[T]) has(h uint64, r T) bool {
-	if b == nil {
-		return false
-	}
-	x := b.find(h, r)
-	return x != nil && x.value != 0
-}
-
 // add is what ZSet.Add does, for a valid record. After an error, b is to be thrown away.
 func (b *batch[T]) add(h uint64, r T, w int64) (err error) {
+	if b.list {
+		if w != 0 {
+			b.push(h, r, w)
+		}
+		return nil
+	}
 	x := b.find(h, r)
 	if x == nil {
 		if w != 0 {
@@ -182,7 +203,77 @@ func (b *batch[T]) add(h uint64, r T, w int64) (err error) {
 	return err
 }
 
+// summed gives the same changes, where each record comes once: in room if it needs some.
+func (b *batch[T]) summed(room *batch[T]) (*batch[T], error) {
+	if b == nil || !b.list || b.size <= unindexed && !b.repeats() {
+		return b, nil
+	}
+	room.clear()
+	for x := range b.all() {
+		if err := room.add(x.hash, x.record, x.value); err != nil {
+			return nil, err
+		}
+	}
+	return room, nil
+}
+
+// repeats tells whether a record comes several times, in a list of a few.
+func (b *batch[T]) repeats() bool {
+	var hashes [unindexed]uint64
+	n := 0
+	for x := range b.all() {
+		if slices.Contains(hashes[:n], x.hash) {
+			return true
+		}
+		hashes[n] = x.hash
+		n++
+	}
+	return false
+}
+
+// push is for a list too, whose parts may have any size. The first one grows, as it is the
+// one that serves again.
+func (b *batch[T]) push(h uint64, r T, w int64) {
+	if !b.list {
+		b.table.push(h, r, w)
+		return
+	}
+	last := len(b.parts) - 1
+	if last < 0 || len(b.parts[last]) == cap(b.parts[last]) && (b.shares || cap(b.parts[last]) >= partSize) {
+		b.parts = append(b.parts, make([]row[T, int64], 0, min(max(4, b.size), partSize)))
+		last++
+	}
+	b.parts[last] = append(b.parts[last], row[T, int64]{h, r, w})
+	b.size++
+}
+
+// addAll adds the changes of another one. A list takes the parts of a large one without a
+// copy, which has a cost for a small one: it cannot serve again.
+func (b *batch[T]) addAll(other *batch[T]) error {
+	if other.len() == 0 {
+		return nil
+	}
+	if !b.list || other.size <= 8*unindexed {
+		for x := range other.all() {
+			if err := b.add(x.hash, x.record, x.value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, part := range other.parts {
+		b.parts = append(b.parts, slices.Clip(part))
+	}
+	b.size += other.size
+	b.zeros += other.zeros
+	b.shares = true
+	return nil
+}
+
 func (b *batch[T]) clear() {
+	if b.shares {
+		b.table, b.shares = table[T, int64]{}, false
+	}
 	b.table.clear()
 	b.zeros = 0
 }

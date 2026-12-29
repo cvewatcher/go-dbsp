@@ -1,6 +1,9 @@
 package dbsp
 
-import "fmt"
+import (
+	"fmt"
+	"sync/atomic"
+)
 
 // Loop computes relations that depend on themselves. All its variables start
 // empty. At each iteration, they take at once the sets that their definitions
@@ -25,6 +28,18 @@ func Loop[R any](c *Circuit, body func(*LoopBody) R) R {
 	l.closed = true
 	n = attach(c, "loop")
 	l.node, n.run, n.forget = n, l.run, l.schedule.clear
+	n.inner = l
+	for _, other := range c.outer.nodes {
+		if other == n || other.from == l {
+			continue
+		}
+		n.depth = max(n.depth, other.depth+1) // it reads any of them
+	}
+	for _, other := range c.outer.nodes {
+		if other.from == l {
+			other.depth = n.depth
+		}
+	}
 	return result
 }
 
@@ -35,7 +50,7 @@ type LoopBody struct {
 	variables []func()
 	node      *node // that runs the others
 	schedule  schedule
-	moved     bool // whether this iteration changed a variable
+	moved     atomic.Bool // whether this iteration changed a variable
 }
 
 // run goes from an iteration that has work to the next. An iteration that
@@ -48,7 +63,7 @@ func (l *LoopBody) run(int) error {
 		if now == lastIteration {
 			return fmt.Errorf("%w: iteration %d", ErrOverflow, now)
 		}
-		l.moved = false
+		l.moved.Store(false)
 		if err := l.circuit.iterate(s, now); err != nil {
 			return err
 		}
@@ -56,7 +71,7 @@ func (l *LoopBody) run(int) error {
 			n.drop(now)
 		}
 		s.end(now)
-		if l.moved {
+		if l.moved.Load() {
 			l.circuit.stats.Iterations++
 		}
 	}
@@ -106,13 +121,32 @@ func (v *Variable[T]) Define(s *Stream[T]) {
 	v.defined = true
 	n := attach(v.Circuit(), "define", s.node)
 	n.name, n.record = v.node.name, v.node.record
+	n.streams = []*node{n, v.node, v.result.node}
+	// Others may read the variable while this one runs: they see the next iteration after.
+	var next *batch[T]
+	iteration := 0
 	runDistinct(n, s, func(i int, h uint64, r T, w int64) error {
-		v.loop.moved = true
-		if err := v.emitOnce(i+1, h, r, w); err != nil {
+		if next == nil {
+			next, iteration = v.empty(), i+1
+			v.loop.moved.Store(true)
+		}
+		if err := v.node.visit(1); err != nil {
 			return err
 		}
+		next.push(h, r, w)
 		return v.result.emit(0, h, r, w)
 	})
+	n.after = func() {
+		if next != nil {
+			v.set(iteration, next)
+			next = nil
+		}
+	}
+	forget := n.forget
+	n.forget = func() {
+		forget()
+		next = nil
+	}
 }
 
 // Result is the relation on which the loop settles, for use outside of it.

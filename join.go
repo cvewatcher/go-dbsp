@@ -1,5 +1,7 @@
 package dbsp
 
+import "sync"
+
 // Index is a stream that is remembered by a key, for joins to find its records.
 // All the joins that read the same Index share this memory, where each [Join]
 // would have its own.
@@ -22,6 +24,7 @@ func IndexBy[T, K comparable](s *Stream[T], key func(T) K) *Index[K, T] {
 type indexed[K, T comparable] struct {
 	*trace[K, T]
 	stream *Stream[T]
+	lock   sync.Mutex
 	recent *byKey[K] // changes of this iteration, when a join asked for them
 }
 
@@ -35,7 +38,7 @@ func (x *Index[K, T]) here() *indexed[K, T] {
 	}
 	n := attach(c, "index", x.stream.node)
 	n.name, n.part, n.record = x.stream.node.name, x.stream.node.part, x.stream.node.record
-	at := &indexed[K, T]{newTrace(n, x.key), x.stream, nil}
+	at := &indexed[K, T]{trace: newTrace(n, x.key), stream: x.stream}
 	n.remember = func(i int) error {
 		at.recent = nil
 		return at.addAll(at.stream.changes[i], i, nil)
@@ -51,24 +54,30 @@ type byKey[K comparable] struct {
 	before []int // or -1
 }
 
-// changes gives those of an iteration by key.
-func (at *indexed[K, T]) changes(i int) *byKey[K] {
-	if at.recent == nil {
-		z, n := at.stream.changes[i], 0
-		at.recent = &byKey[K]{before: make([]int, z.size)}
-		for x := range z.table.all() {
-			k := at.key(x.record)
-			h := at.high(k, 0)
-			if last := at.recent.last.find(h, k); last != nil {
-				at.recent.before[n], last.value = last.value, n
-			} else {
-				at.recent.before[n] = -1
-				at.recent.last.push(h, k, n)
-			}
-			n++
-		}
+// prepare puts the changes of an iteration in recent. Several joins may ask for it at once.
+func (at *indexed[K, T]) prepare(i int) {
+	at.lock.Lock()
+	defer at.lock.Unlock()
+	if at.recent != nil {
+		return
 	}
-	return at.recent
+	changes, n := at.stream.changes[i], 0
+	recent := &byKey[K]{before: make([]int, changes.size)}
+	for x := range changes.table.all() {
+		k := at.key(x.record)
+		h := at.high(k, 0)
+		if last := recent.last.find(h, k); last != nil {
+			recent.before[n], last.value = last.value, n
+		} else {
+			recent.before[n] = -1
+			recent.last.push(h, k, n)
+		}
+		n++
+	}
+	if last := &recent.last; last.index == nil && last.size > unindexed {
+		last.reindex() // before several read it, as find would do it
+	}
+	at.recent = recent
 }
 
 // Join gives merge(a, b) for each pair of records with the same key. Its weight
@@ -88,90 +97,88 @@ func JoinIndexed[A, B, K, C comparable](a *Index[K, A], b *Index[K, B], merge fu
 	left, right := a.here(), b.here()
 	out := newStream[C](a.stream.node.circuit, "join", a.stream.node, b.stream.node)
 	out.node.require(merge != nil)
+	out.node.product = true
 
 	// The change of a join is da*b + a*db + da*db, where a and b are what they
 	// were: a join is bilinear, i.e. it behaves like a product. This is Theorem 3
 	// of the paper on DBSP, https://doi.org/10.1007/s00778-025-00922-y.
+	flipped := func(s B, r A) C { return merge(r, s) }
+	withB := func(out *Stream[C], i int, x *row[A, int64]) error { return half(out, i, x, left, right, merge) }
+	withA := func(out *Stream[C], i int, x *row[B, int64]) error { return half(out, i, x, right, left, flipped) }
+	fromA := func(out *Stream[C], i int, x *row[A, int64]) error { return both(out, i, x, left, right, merge) }
+	fromB := func(out *Stream[C], i int, x *row[B, int64]) error { return both(out, i, x, right, left, flipped) }
 	out.node.run = func(i int) error {
-		da, err := a.stream.read(i)
+		da, err := a.stream.read(out.node, i)
 		if err != nil {
 			return err
 		}
 		out.node.work.Lookups += da.len()
-		err = half(da, left, right, func(r A, w int64, s B, m moment) error {
-			return pair(out, i, merge(r, s), w, m)
-		})
-		if err != nil {
+		if err := split(out, i, da, withB); err != nil {
 			return err
 		}
-		db, err := b.stream.read(i)
+		db, err := b.stream.read(out.node, i)
 		if err != nil {
 			return err
 		}
 		out.node.work.Lookups += db.len()
-		err = half(db, right, left, func(s B, w int64, r A, m moment) error {
-			return pair(out, i, merge(r, s), w, m)
-		})
-		if err != nil || da.len() == 0 || db.len() == 0 {
+		if err := split(out, i, db, withA); err != nil || da.len() == 0 || db.len() == 0 {
 			return err
 		}
 		out.node.work.Lookups += min(da.len(), db.len())
-		now := int32(i) // #nosec G115 -- up to lastIteration
 		if da.len() < db.len() {
-			return both(db, right, da, left.changes(i), func(s B, w int64, r A, v int64) error {
-				return pair(out, i, merge(r, s), w, moment{now, v})
-			})
+			left.prepare(i)
+			return split(out, i, db, fromB)
 		}
-		return both(da, left, db, right.changes(i), func(r A, w int64, s B, v int64) error {
-			return pair(out, i, merge(r, s), w, moment{now, v})
-		})
+		right.prepare(i)
+		return split(out, i, da, fromA)
 	}
 	return out
 }
 
-// half meets the changes of one side with what the other had.
-func half[T, U, K comparable](
-	changes *batch[T],
+// half joins a change of one side with what the other had.
+func half[T, U, K, C comparable](
+	out *Stream[C],
+	i int,
+	x *row[T, int64],
 	mine *indexed[K, T],
 	theirs *indexed[K, U],
-	meet func(r T, w int64, u U, m moment) error,
+	merge func(T, U) C,
 ) error {
-	for x := range changes.all() {
-		k := mine.key(x.record)
-		if err := valid(k); err != nil {
+	k := mine.key(x.record)
+	if err := valid(k); err != nil {
+		return err
+	}
+	for u, m := range theirs.group(k) {
+		if err := pair(out, i, merge(x.record, u), x.value, m); err != nil {
 			return err
-		}
-		for u, m := range theirs.group(k) {
-			if err := meet(x.record, x.value, u, m); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
 }
 
-// both meets the changes of the two sides.
-func both[T, U, K comparable](
-	changes *batch[T],
+// both joins a change of one side with those of the other, that are prepared.
+func both[T, U, K, C comparable](
+	out *Stream[C],
+	i int,
+	x *row[T, int64],
 	mine *indexed[K, T],
-	others *batch[U],
-	by *byKey[K],
-	meet func(r T, w int64, u U, v int64) error,
+	theirs *indexed[K, U],
+	merge func(T, U) C,
 ) error {
-	for x := range changes.all() {
-		k := mine.key(x.record)
-		last := by.last.find(mine.high(k, 0), k)
-		if last == nil {
+	changes, recent := theirs.stream.changes[i], theirs.recent
+	k := mine.key(x.record)
+	last := recent.last.find(mine.high(k, 0), k)
+	if last == nil {
+		return nil
+	}
+	for n := last.value; n >= 0; n = recent.before[n] {
+		u := changes.row(n)
+		if u.value == 0 {
 			continue
 		}
-		for n := last.value; n >= 0; n = by.before[n] {
-			u := others.row(n)
-			if u.value == 0 {
-				continue
-			}
-			if err := meet(x.record, x.value, u.record, u.value); err != nil {
-				return err
-			}
+		m := moment{int32(i), u.value} // #nosec G115 -- up to lastIteration
+		if err := pair(out, i, merge(x.record, u.record), x.value, m); err != nil {
+			return err
 		}
 	}
 	return nil

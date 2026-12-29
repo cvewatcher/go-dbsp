@@ -33,6 +33,7 @@ func main() {
 			add("FuzzSplit", b, loop)
 			add("FuzzHistory", b, loop)
 			add("FuzzUndo", b, loop, uint64(1))
+			add("FuzzWorkers", b, loop, uint64(1))
 			add("FuzzRestore", b, loop, uint8(2))
 		}
 	}

@@ -120,7 +120,7 @@ These are the properties that the [fuzz functions](CONTRIBUTING.md#tests) check,
 
 - **Your functions must be faithful.** The same record must always give the same answer. If not, a deletion will not find what the insertion had produced, and nothing will tell you. Beware of floats: `0` and `-0` are the same record for Go, and `1/x` tells them apart.
 - **A loop may never settle**, e.g. if it adds 1 at each turn, or if it denies itself. The budget ends it, and the change that caused it is refused as a whole.
-- **One goroutine at a time**, as with a map.
+- **One goroutine at a time**, as with a map. A step may start others by itself: see [`Workers`](#several-goroutines).
 - **Everything is in memory.** Saving is up to you, and the next section gives the means.
 - **Short records are faster, and lighter.** Each record is hashed and compared several times by step. Without pointers in them, i.e. no strings, slices or interfaces, the garbage collector does not look at what the circuit remembers. If yours hold long strings, give them numbers first: on the benchmark `Records`, steps take a quarter less time with numbers.
 - **`Reduce` and the operators between steps stay out of loops**, and so do other loops.
@@ -162,25 +162,50 @@ A change costs three things: time, memory that is allocated then thrown away, an
 goos: linux
 goarch: amd64
 pkg: github.com/cvewatcher/go-dbsp
-cpu: Intel(R) Xeon(R) Processor @ 2.10GHz
-BenchmarkClosure/W1_chain           	      92	  13188171 ns/op	 3064922 B/op	    1132 allocs/op
-BenchmarkClosure/W2_sparse          	    7705	    170341 ns/op	   53555 B/op	      59 allocs/op
-BenchmarkClosure/W3_acyclic         	   17658	     65447 ns/op	   15680 B/op	      47 allocs/op
-BenchmarkClosure/W4_cyclic          	     188	   6082052 ns/op	 1739086 B/op	     534 allocs/op
-BenchmarkClosure/W5_batch           	     216	   7847462 ns/op	 2839612 B/op	     722 allocs/op
-BenchmarkIdle/10                    	  981855	      1588 ns/op	158.8 ns/operator	     920 B/op	       8 allocs/op
-BenchmarkIdle/100000                	  930267	      1753 ns/op	0.01753 ns/operator	     918 B/op	       8 allocs/op
-BenchmarkJoinLoad                   	      22	  55097845 ns/op	551.0 ns/record	30497575 B/op	    3230 allocs/op
-BenchmarkRecords/numbers            	     195	   6031675 ns/op	 1919738 B/op	    2183 allocs/op
-BenchmarkRecords/names              	     139	   8141722 ns/op	 2618550 B/op	    2308 allocs/op
+cpu: Intel(R) Xeon(R) Processor @ 2.30GHz
+BenchmarkClosure/W1_chain           	      66	  10478219 ns/op	 2863088 B/op	     937 allocs/op
+BenchmarkClosure/W2_sparse          	    5338	    124003 ns/op	   46635 B/op	      57 allocs/op
+BenchmarkClosure/W3_acyclic         	   11004	     61331 ns/op	   16638 B/op	      49 allocs/op
+BenchmarkClosure/W4_cyclic          	     147	   4817762 ns/op	 1314182 B/op	     470 allocs/op
+BenchmarkClosure/W5_batch           	     147	   5312370 ns/op	 1986119 B/op	     546 allocs/op
+BenchmarkIdle/10                    	  654857	      1332 ns/op	133.2 ns/operator	     957 B/op	       8 allocs/op
+BenchmarkIdle/100000                	  607249	      1644 ns/op	0.01645 ns/operator	     958 B/op	       8 allocs/op
+BenchmarkJoinLoad                   	      14	  49191662 ns/op	491.9 ns/record	30499880 B/op	    3256 allocs/op
+BenchmarkRecords/numbers            	     149	   4583057 ns/op	 1764943 B/op	    2112 allocs/op
+BenchmarkRecords/names              	     100	   6599228 ns/op	 2678977 B/op	    2346 allocs/op
 ```
 
 An operation is one step on a graph that is loaded already, except for `JoinLoad`, which loads 100,000 records. `Idle` changes what 3 operators read, among 20 others or 200,000. `W1` cuts the middle of a chain of 200 nodes, `W2` and `W3` replace one edge out of some 2,000, and `W5` replaces 50.
 
 - **Small changes are its strength.** The work follows the records that move, and not those that are there.
 - **Large changes are not.** When a change moves much of the result, computing again is faster: from somewhere between 1 and 10 links replaced, on a graph of 500 hosts. Measure on your case, and if most of your changes are like this, start again each time.
-- **The first step is slow.** With 3 million facts, given and derived, loading takes some 5 s. Load them by some 20,000 at a time: larger steps are no faster, and a single one takes almost three times the memory.
+- **The first step is slow.** With 3 million facts, given and derived, loading takes some 5 s on one goroutine. Load them by some 20,000 at a time: larger steps are no faster, and a single one takes almost three times the memory.
 - **With hundreds of rules, share indexes** (`IndexBy`): it is what keeps 514 rules within the memory of 15.
+
+### Several goroutines
+
+```go
+c := dbsp.NewCircuit()
+if err := c.Workers(runtime.GOMAXPROCS(0)); err != nil {
+	log.Fatal(err)
+}
+```
+
+A step then uses up to this number of goroutines when it has many records to read, for the operators that do not depend on each other, and inside of each. `Load` does too. The default is 1.
+
+- **Your functions are called by several goroutines at once.** Those that only look at their arguments are safe. A counter, a cache or a slice that serves again needs a lock.
+- **Results do not depend on it**, nor do `Stats`, what is remembered, or whether a budget is enough. When it is not, a step may go a few hundred records further by operator before it stops.
+- **Small steps gain nothing**: below some 1,000 records to read at once, a step stays on its goroutine.
+
+On 2 cores, for the closure of 20,000 links between as many nodes, 2.1 million entries in all:
+
+| `BenchmarkWorkers` | 1 goroutine | 2 goroutines |
+|---|---|---|
+| Loading the links | 1.85 s | 1.40 s |
+| Removing a tenth of them, or putting it back | 1.76 s | 1.17 s |
+| Loading the state that was saved | 0.87 s | 0.80 s |
+
+Run it on your machine to know what more cores give.
 
 ### How it works
 
@@ -194,7 +219,7 @@ The same changes go to five programs, that must give the same results: this modu
 
 ![Time, bytes and allocations for three changes of an attack graph](res/benchmarks-attack.svg)
 
-Over the 300 cases of a small attack graph, the module is the fastest in 270. Among the three libraries, it allocates the fewest bytes and holds the least memory in all.
+Over the 300 cases of a small attack graph, the module is the fastest in 278. Among the three libraries, it allocates the fewest bytes and holds the least memory in all.
 
 **The same, on a platform**: up to 3 million facts, with rules that recurse and negate.
 
@@ -204,19 +229,19 @@ Over the 300 cases of a small attack graph, the module is the fastest in 270. Am
 
 ![Time, bytes and allocations for three changes of a closure](res/benchmarks-closure.svg)
 
-`ddflow-go` is the fastest in 46 of the 96 cases of closure, and this module in 28.
+`ddflow-go` is the fastest in 45 of the 96 cases of closure, and this module in 31.
 
 The memory that stays, once all is loaded:
 
 | | **this module** | `ddflow-go` | crate `dbsp` | Differential Dataflow |
 |---|---|---|---|---|
 | Attack graph, 100 hosts | **1.4 MB** | | 3.0 MB | 3.0 MB |
-| Closure, 500 hosts and 1,000 links | **11 MB** | 14 MB | 19 MB | 39 MB |
-| Platform, 100,000 services | **168 MB** | | 221 MB | 251 MB |
+| Closure, 500 hosts and 1,000 links | **10 MB** | 14 MB | 14 MB | 32 MB |
+| Platform, 100,000 services | **168 MB** | | 228 MB | 250 MB |
 
-The process takes more than this: garbage waits to be collected. On this platform, it went up to 0.54 GB here, and to 0.33 GB with Differential Dataflow.
+The process takes more than this: garbage waits to be collected. On this platform, it went up to 0.55 GB here, and to 0.32 GB with Differential Dataflow.
 
-These are medians, over 5 graphs for the attack graph and the closure, and over the 18 kinds of change of one graph for the platform, on one core (Go 1.27.5, crate `dbsp` 0.401.0, Differential Dataflow 0.26.1, 28 December 2026). Bytes and allocations come from the runtime for Go, and from an allocator that counts for Rust, which slows these two by 4 to 8%. The [comparison](benchmarks/README.md) covers 102 setups, and tells how they were chosen and how to run them.
+These are medians, over 5 graphs for the attack graph and the closure, and over the 18 kinds of change of one graph for the platform, each engine with a single thread (Go 1.27.5, crate `dbsp` 0.401.0, Differential Dataflow 0.26.1, 29 December 2026). Bytes and allocations come from the runtime for Go, and from an allocator that counts for Rust, which slows these two by 4 to 8%. The [comparison](benchmarks/README.md) covers 102 setups, and tells how they were chosen and how to run them.
 
 ## Other implementations
 
@@ -231,7 +256,7 @@ These are medians, over 5 graphs for the attack graph and the closure, and over 
 | A step that fails is undone | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Weight that does not hold in 64 bits | ✅ an error | ❌ wraps | ❌ wraps | ❌ wraps | ❌ wraps | ✅ no limit |
 | Save and load the state | ✅ you write it where you like | ❌ | ❌ | ✅ in its own storage | ❌ | 🟡 storage to provide |
-| Several threads for a computation | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
+| Several threads for a computation | ✅ for large steps | ❌ | ❌ | ✅ | ✅ | ❌ |
 | More data than memory | ❌ | ❌ | ❌ | ✅ | 🟡 storage to provide | 🟡 storage to provide |
 | Query language | ❌ | ✅ SQL, aggregations | ❌ | ✅ SQL, with Feldera | ❌ | ✅ Datalog |
 | Dependencies | none | 8 modules | none | 356 crates | 27 crates | none |
@@ -239,7 +264,7 @@ These are medians, over 5 graphs for the attack graph and the closure, and over 
 
 ✅ yes, 🟡 in part, ❌ not found. Read in the sources on 26 December 2026.
 
-This module brings to Go the recursion of the Rust engines, with steps that you can bound and that leave nothing behind when they fail. If your data does not hold in memory, or needs several cores, look at the two in Rust.
+This module brings to Go the recursion of the Rust engines, with steps that you can bound and that leave nothing behind when they fail. If your data does not hold in memory, or needs several machines, look at the two in Rust.
 
 ## Requirements
 
@@ -260,6 +285,7 @@ What the module has to do, where it comes from, and what checks it. The tests re
 | Q1 | The circuit remembers what the present facts need, whatever happened before | memory would grow for ever | R2, V7, `FuzzHistory` |
 | Q2 | On a change of a few records, with one thread, it is as fast as the engines in Rust | they are the reference | [benchmarks](benchmarks/README.md) |
 | Q3 | A step gives the same result and visits as many records each time | a budget that passes the tests has to pass elsewhere | `Test_U_SameWorkEachTime` |
+| Q4 | Several goroutines give the same results, visit as many records and remember the same as one | their number depends on the machine | P1 to P3, `FuzzWorkers`, and all the cases again with `-workers` |
 | M1 | The package depends on the standard library only. Its tests may use more | what you import is what you have to trust | CI |
 
 The cases are changes with the result that is expected each time. Their number is in the name of the test, e.g. `Test_U_R5_AnotherRoad`, next to where the case comes from: the paper, the tests of another implementation, the specification of Go, or this module.

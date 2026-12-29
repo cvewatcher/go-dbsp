@@ -2,6 +2,7 @@ package dbsp
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"math/rand/v2"
@@ -9,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/cvewatcher/go-dbsp/internal/tuning"
 )
 
 type item struct{ key, value int }
@@ -20,6 +23,13 @@ var hashes = map[string]func(uint64) uint64{
 	"no low":   func(h uint64) uint64 { return h &^ (1<<32 - 1) },
 	"no high":  func(h uint64) uint64 { return h & (1<<32 - 1) },
 	"two bits": func(h uint64) uint64 { return h & (1<<63 | 1) },
+}
+
+// piecesOf shares lists that are smaller than usual.
+func piecesOf(t *testing.T, size int) {
+	was := tuning.Worth
+	tuning.Worth = size
+	t.Cleanup(func() { tuning.Worth = was })
 }
 
 // weak makes a trace use these hashes instead of good ones.
@@ -143,63 +153,76 @@ func Test_U_Trace_AddAll(t *testing.T) {
 		require.Len(t, out, tr.size())
 		return out
 	}
-	for name, weaken := range hashes {
-		t.Run(name, func(t *testing.T) {
-			r := rand.New(rand.NewPCG(2, 2))
-			c := NewCircuit()
-			all, one := newTrace(attach(c, "all"), func(x item) int { return x.key }), newTrace(attach(c, "one"), func(x item) int { return x.key })
-			weak(all, weaken)
-			weak(one, weaken)
+	piecesOf(t, 64)
+	for _, workers := range []int{1, 4} {
+		for name, weaken := range hashes {
+			t.Run(fmt.Sprintf("%s, %d workers", name, workers), func(t *testing.T) {
+				r := rand.New(rand.NewPCG(2, 2))
+				c := NewCircuit()
+				require.NoError(t, c.Workers(workers))
+				all, one := newTrace(attach(c, "all"), func(x item) int { return x.key }), newTrace(attach(c, "one"), func(x item) int { return x.key })
+				weak(all, weaken)
+				weak(one, weaken)
 
-			for round := range 24 {
-				i := r.IntN(3)
-				before := contents(all)
-				changes := ZSet[item]{}
-				for e, w := range before { // some leave, others change
-					if int(e.iteration) == i && r.IntN(3) == 0 {
-						changes[e.item] = [...]int64{-w, 1, -1}[r.IntN(3)]
-					}
-				}
-				for len(changes) < few+r.IntN(4*few) {
-					changes[item{r.IntN(40), r.IntN(100)}] = int64(1 + r.IntN(2)*r.IntN(3))
-				}
-				told := map[item]int64{}
-				err := all.addAll(batchOf(all, changes), i, func(x addition[item], sum int64) error {
-					require.Equal(t, changes[x.record], x.weight)
-					var have int64
-					for y, m := range all.group(x.record.key) {
-						if y == x.record && int(m.iteration) == i {
-							have = m.weight
+				for round := range 24 {
+					i := r.IntN(3)
+					before := contents(all)
+					changes := ZSet[item]{}
+					for e, w := range before { // some leave, others change
+						if int(e.iteration) == i && r.IntN(3) == 0 {
+							changes[e.item] = [...]int64{-w, 1, -1}[r.IntN(3)]
 						}
 					}
-					require.Equal(t, have, sum, "%v", x.record)
-					told[x.record] = sum
-					return nil
-				})
-				require.NoError(t, err)
-				sums := map[item]int64{}
-				for x, w := range changes {
-					sums[x], err = one.add(one.hash(x), x, i, w)
+					for len(changes) < few+r.IntN(4*few) {
+						changes[item{r.IntN(40), r.IntN(100)}] = int64(1 + r.IntN(2)*r.IntN(3))
+					}
+					told := map[item]int64{}
+					err := all.addAll(batchOf(all, changes), i, func(x addition[item], sum int64) error {
+						require.Equal(t, changes[x.record], x.weight)
+						var have int64
+						for y, m := range all.group(x.record.key) {
+							if y == x.record && int(m.iteration) == i {
+								have = m.weight
+							}
+						}
+						require.Equal(t, have, sum, "%v", x.record)
+						told[x.record] = sum
+						return nil
+					})
 					require.NoError(t, err)
+					sums := map[item]int64{}
+					for x, w := range changes {
+						sums[x], err = one.add(one.hash(x), x, i, w)
+						require.NoError(t, err)
+					}
+					require.Equal(t, sums, told)
+					require.Equal(t, contents(one), contents(all), "round %d", round)
+					if round%3 == 2 {
+						all.undo()
+						one.undo()
+						require.Equal(t, before, contents(all), "round %d is not undone", round)
+					}
+					all.commit()
+					one.commit()
+					checkOrder(t, all)
 				}
-				require.Equal(t, sums, told)
-				require.Equal(t, contents(one), contents(all), "round %d", round)
-				if round%3 == 2 {
-					all.undo()
-					one.undo()
-					require.Equal(t, before, contents(all), "round %d is not undone", round)
-				}
-				all.commit()
-				one.commit()
-				checkOrder(t, all)
-			}
-		})
+			})
+		}
 	}
 }
 
 // Whatever stops many changes, what they did is undone.
 func Test_U_Trace_AddAllStops(t *testing.T) {
-	tr := newSet[int](attach(NewCircuit(), "test"))
+	piecesOf(t, 64)
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprint(workers), func(t *testing.T) { addAllStops(t, workers) })
+	}
+}
+
+func addAllStops(t *testing.T, workers int) {
+	c := NewCircuit()
+	require.NoError(t, c.Workers(workers))
+	tr := newSet[int](attach(c, "test"))
 	first := ZSet[int]{}
 	for i := range 3000 {
 		first[i] = 1

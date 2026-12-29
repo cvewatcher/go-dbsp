@@ -9,7 +9,10 @@ import (
 	"math/rand/v2"
 
 	"github.com/cvewatcher/go-dbsp"
+	"github.com/cvewatcher/go-dbsp/internal/tuning"
 )
+
+func init() { tuning.Worth = 1 } // the programs are small
 
 // ZSet checks the laws of addition, on three Z-sets cut out of b at i and j.
 func ZSet(b []byte, i, j uint8) error {
@@ -319,9 +322,26 @@ func Undo(b []byte, loop bool, seed uint64) error {
 	if !ok {
 		return nil
 	}
+	return undo(p, steps, seed, 1)
+}
+
+// Workers is [Undo] for a circuit that runs on several goroutines, compared with one that
+// does not.
+func Workers(b []byte, loop bool, seed uint64) error {
+	p, steps, ok := drawn(b, loop)
+	if !ok {
+		return nil
+	}
+	return undo(p, steps, seed, 4)
+}
+
+func undo(p program, steps [][]change, seed uint64, workers int) error {
 	r := rand.New(rand.NewPCG(seed, 0)) // #nosec G404 -- reproducible on purpose
 	m, err := p.build()
 	if err != nil {
+		return err
+	}
+	if err := m.Workers(workers); err != nil {
 		return err
 	}
 	reference, err := p.build()

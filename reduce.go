@@ -24,7 +24,7 @@ func Reduce[T, K, R comparable](
 	given := newTrace(out.node, func(g Group[K, R]) K { return g.Key })
 
 	out.node.run = func(int) error {
-		changes, err := s.read(0)
+		changes, err := s.read(out.node, 0)
 		if err != nil {
 			return err
 		}
@@ -44,7 +44,7 @@ func Reduce[T, K, R comparable](
 			for r, m := range in.group(k) {
 				records[r] = m.weight
 			}
-			if err := out.node.circuit.visit(len(records)); err != nil {
+			if err := out.node.visit(len(records)); err != nil {
 				return err
 			}
 			if err := reduce(k, records, f, given, out); err != nil {

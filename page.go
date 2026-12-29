@@ -77,15 +77,14 @@ func insert[S any](s []S, n int, v S) []S {
 	return slices.Insert(s, n, v)
 }
 
-// insertAll inserts records, each before the entry that where tells. All have the
-// same iteration.
+// insertAll inserts records, each before the entry that where tells.
 func (p *page[T]) insertAll(where []int, list []addition[T]) {
 	if len(where) == 0 {
 		return
 	}
 	p.high = insertAll(p.high, where, func(j int) uint32 { return uint32(list[j].hash >> 32) }) // #nosec G115 -- the half that is left
 	p.records = insertAll(p.records, where, func(j int) T { return list[j].record })
-	if p.iterations == nil && list[0].iteration != 0 {
+	if p.iterations == nil && slices.ContainsFunc(list, func(x addition[T]) bool { return x.iteration != 0 }) {
 		p.iterations = make([]int32, len(p.records)-len(where))
 	}
 	if p.iterations != nil {

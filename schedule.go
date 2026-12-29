@@ -1,10 +1,12 @@
 package dbsp
 
+import "slices"
+
 // schedule tells which operators of a place have something to read: the others do not
 // run, and cost nothing. The place is a loop, or what is outside of loops, where there is
 // only iteration 0.
 type schedule struct {
-	nodes  []*node // in the order of their construction, which is the one of execution
+	nodes  []*node // in the order of their depth, once built, which is the one of execution
 	turns  map[int]*turn
 	coming queue   // the iterations of turns
 	spares []*turn // empty, for the next iterations
@@ -75,31 +77,77 @@ func (n *node) touch() {
 	}
 }
 
-// iterate runs the operators that have something to read at iteration i, then lets them
-// remember. An operator that is a loop makes others run.
-func (c *Circuit) iterate(s *schedule, i int) error {
-	t := s.at(i)
-	for last := -1; len(t.next) > 0; {
-		at := t.next.take()
-		if at == last {
-			continue
-		}
-		last = at
-		n := s.nodes[at]
-		n.touch()
-		t.ran = append(t.ran, n)
-		c.running = n
-		if err := n.run(i); err != nil {
-			return err
-		}
+// tells is for an operator that has run: its readers now know of its changes.
+func (n *node) tells() error {
+	if n.after != nil {
+		n.after()
 	}
-	for _, n := range t.ran {
-		c.running = n
-		if err := n.remember(i); err != nil {
-			return err
+	for _, i := range n.again {
+		n.wake(i)
+	}
+	n.again = n.again[:0]
+	for _, s := range n.outputs() {
+		for _, i := range s.fresh {
+			s.gives(i)
+		}
+		s.fresh = s.fresh[:0]
+		if s.seen > 0 {
+			if err := s.tell(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// outputs gives the operators whose streams this one feeds: itself only, in most cases.
+func (n *node) outputs() []*node {
+	if n.streams == nil {
+		n.streams = []*node{n}
+	}
+	return n.streams
+}
+
+// sort puts the operators in the order of their depth, once all are there.
+func (s *schedule) sort() {
+	slices.SortStableFunc(s.nodes, func(a, b *node) int { return a.depth - b.depth })
+	for at, n := range s.nodes {
+		n.at = at
+	}
+}
+
+// iterate runs the operators that have something to read at iteration i, then lets them
+// remember. Those of the same depth do not read each other.
+func (c *Circuit) iterate(s *schedule, i int) error {
+	t := s.at(i)
+	for len(t.next) > 0 {
+		from := len(t.ran)
+		for depth := s.nodes[t.next[0]].depth; len(t.next) > 0; {
+			n := s.nodes[t.next[0]]
+			if last := len(t.ran) - 1; last >= from && t.ran[last] == n {
+				t.next.take() // several woke it
+				continue
+			}
+			if n.depth != depth || len(t.ran) > from && (n.inner != nil || t.ran[from].inner != nil) {
+				break // a loop makes others run, thus runs alone
+			}
+			t.next.take()
+			n.touch()
+			t.ran = append(t.ran, n)
+		}
+		now := t.ran[from:]
+		c.wave = now
+		if err := c.together(now, i, false); err != nil {
+			return err
+		}
+		for _, n := range now {
+			if err := n.tells(); err != nil {
+				c.failed(n)
+				return err
+			}
+		}
+	}
+	return c.together(t.ran, i, true)
 }
 
 // queue is a heap, that gives the least number first. The one of the standard library would
