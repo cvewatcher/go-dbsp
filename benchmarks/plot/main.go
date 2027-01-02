@@ -42,7 +42,7 @@ var figures = map[string][]workflow{
 type engine struct{ name, label string }
 
 var engines = []engine{
-	{"dbsp-go", "cvewatcher/go-dbsp"},
+	{"dbsp-go", "rhizophora/go-dbsp"},
 	{"ddflow-go", "amritraj7237/ddflow-go"},
 	{"dbsp-rust", "feldera/feldera"},
 	{"differential", "TimelyDataflow/differential-dataflow"},

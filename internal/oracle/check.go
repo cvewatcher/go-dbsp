@@ -8,8 +8,8 @@ import (
 	"maps"
 	"math/rand/v2"
 
-	"github.com/cvewatcher/go-dbsp"
-	"github.com/cvewatcher/go-dbsp/internal/tuning"
+	"github.com/rhizophora/go-dbsp"
+	"github.com/rhizophora/go-dbsp/internal/tuning"
 )
 
 func init() { tuning.Worth = 1 } // the programs are small

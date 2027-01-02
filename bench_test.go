@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/cvewatcher/go-dbsp"
+	"github.com/rhizophora/go-dbsp"
 )
 
 // Five graphs to follow the library from a version to the next. One operation is one

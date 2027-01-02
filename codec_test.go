@@ -13,7 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/cvewatcher/go-dbsp"
+	"github.com/rhizophora/go-dbsp"
 )
 
 // What a circuit writes is what another reads, whatever the format and the size of

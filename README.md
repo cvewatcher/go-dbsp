@@ -1,13 +1,13 @@
 <div align="center">
 	<h1>go-dbsp</h1>
 	<p>A Golang implementation of <a href="https://doi.org/10.1007/s00778-025-00922-y">DBSP</a> from Budiu et al.</p>
-	<a href="https://pkg.go.dev/github.com/cvewatcher/go-dbsp"><img src="https://shields.io/badge/-reference-blue?logo=go&style=for-the-badge" alt="reference"></a>
-	<a href="https://coveralls.io/github/cvewatcher/go-dbsp?branch=main"><img src="https://img.shields.io/coverallsCoverage/github/cvewatcher/go-dbsp?style=for-the-badge" alt="Coverage Status"></a>
+	<a href="https://pkg.go.dev/github.com/rhizophora/go-dbsp"><img src="https://shields.io/badge/-reference-blue?logo=go&style=for-the-badge" alt="reference"></a>
+	<a href="https://coveralls.io/github/rhizophora/go-dbsp?branch=main"><img src="https://img.shields.io/coverallsCoverage/github/rhizophora/go-dbsp?style=for-the-badge" alt="Coverage Status"></a>
 	<br>
-	<a href="LICENSE"><img src="https://img.shields.io/github/license/cvewatcher/go-dbsp?style=for-the-badge" alt="License"></a>
-	<a href="https://github.com/cvewatcher/go-dbsp/actions/workflows/ci.yaml"><img src="https://img.shields.io/github/actions/workflow/status/cvewatcher/go-dbsp/ci.yaml?style=for-the-badge&label=CI" alt="CI"></a>
-	<a href="https://github.com/cvewatcher/go-dbsp/actions/workflows/codeql-analysis.yaml"><img src="https://img.shields.io/github/actions/workflow/status/cvewatcher/go-dbsp/codeql-analysis.yaml?style=for-the-badge&label=CodeQL" alt="CodeQL"></a>
-	<a href="https://securityscorecards.dev/viewer/?uri=github.com/cvewatcher/go-dbsp"><img src="https://img.shields.io/ossf-scorecard/github.com/cvewatcher/go-dbsp?label=openssf%20scorecard&style=for-the-badge" alt="OpenSSF Scorecard"></a>
+	<a href="LICENSE"><img src="https://img.shields.io/github/license/rhizophora/go-dbsp?style=for-the-badge" alt="License"></a>
+	<a href="https://github.com/rhizophora/go-dbsp/actions/workflows/ci.yaml"><img src="https://img.shields.io/github/actions/workflow/status/rhizophora/go-dbsp/ci.yaml?style=for-the-badge&label=CI" alt="CI"></a>
+	<a href="https://github.com/rhizophora/go-dbsp/actions/workflows/codeql-analysis.yaml"><img src="https://img.shields.io/github/actions/workflow/status/rhizophora/go-dbsp/codeql-analysis.yaml?style=for-the-badge&label=CodeQL" alt="CodeQL"></a>
+	<a href="https://securityscorecards.dev/viewer/?uri=github.com/rhizophora/go-dbsp"><img src="https://img.shields.io/ossf-scorecard/github.com/rhizophora/go-dbsp?label=openssf%20scorecard&style=for-the-badge" alt="OpenSSF Scorecard"></a>
 </div>
 
 You describe a computation once, as a circuit: joins, filters, loops. You then feed it changes, and it gives back the change of the result. It works for recursive computations too, where a fact that disappears may, or may not, take others with it.
@@ -60,7 +60,7 @@ The next steps give:
 
 The last one is the hard one. The graph had a cycle, and each of these pairs could be justified by the others. They all go, since nothing supports them from outside.
 
-**[examples](examples)** goes from a problem to its circuit, then to its code, on six of them: words, a stock, failed logins, a scoreboard, permissions, pointers. It also tells how to read the figures. The [reference](https://pkg.go.dev/github.com/cvewatcher/go-dbsp#pkg-examples) shows a step that is refused, and a state that is saved.
+**[examples](examples)** goes from a problem to its circuit, then to its code, on six of them: words, a stock, failed logins, a scoreboard, permissions, pointers. It also tells how to read the figures. The [reference](https://pkg.go.dev/github.com/rhizophora/go-dbsp#pkg-examples) shows a step that is refused, and a state that is saved.
 
 ## The words
 
@@ -102,7 +102,7 @@ err = out.Encode(to)
 
 - **You choose the steps.** The second argument is the largest number of changes to take. A count below it means that there are no more for now.
 - **Circuits chain.** What an output writes is what an input reads.
-- **Messages need a few lines.** The client of a log such as Kafka gives messages with their offsets. A decoder that gives those of a poll, then `io.EOF`, makes a step of each poll. With the last offset as its mark, the saved state tells where to start again. The [reference](https://pkg.go.dev/github.com/cvewatcher/go-dbsp#example-Decoder) has this example.
+- **Messages need a few lines.** The client of a log such as Kafka gives messages with their offsets. A decoder that gives those of a poll, then `io.EOF`, makes a step of each poll. With the last offset as its mark, the saved state tells where to start again. The [reference](https://pkg.go.dev/github.com/rhizophora/go-dbsp#example-Decoder) has this example.
 
 A decoder may read one record of any size in memory. If you do not trust who writes, bound it, e.g. with `http.MaxBytesReader` or the largest message of your topic.
 
@@ -161,7 +161,7 @@ A change costs three things: time, memory that is allocated then thrown away, an
 ```
 goos: linux
 goarch: amd64
-pkg: github.com/cvewatcher/go-dbsp
+pkg: github.com/rhizophora/go-dbsp
 cpu: Intel(R) Xeon(R) Processor @ 2.30GHz
 BenchmarkClosure/W1_chain           	      66	  10478219 ns/op	 2863088 B/op	     937 allocs/op
 BenchmarkClosure/W2_sparse          	    5338	    124003 ns/op	   46635 B/op	      57 allocs/op

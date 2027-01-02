@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/cvewatcher/go-dbsp"
+	"github.com/rhizophora/go-dbsp"
 )
 
 // Case R14, a more complex example than the others: an attack graph.

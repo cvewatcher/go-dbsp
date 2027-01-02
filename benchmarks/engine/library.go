@@ -6,7 +6,7 @@ import (
 	"log"
 	"math"
 
-	"github.com/cvewatcher/go-dbsp"
+	"github.com/rhizophora/go-dbsp"
 )
 
 func from(p pair) uint32 { return p.from }

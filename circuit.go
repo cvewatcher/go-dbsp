@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/cvewatcher/go-dbsp/internal/tuning"
+	"github.com/rhizophora/go-dbsp/internal/tuning"
 )
 
 // Circuit is a computation: it is built once from operators, then stepped with

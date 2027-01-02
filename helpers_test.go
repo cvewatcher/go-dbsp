@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/cvewatcher/go-dbsp"
-	"github.com/cvewatcher/go-dbsp/internal/tuning"
+	"github.com/rhizophora/go-dbsp"
+	"github.com/rhizophora/go-dbsp/internal/tuning"
 )
 
 // workers runs the whole catalogue on several goroutines, however small its circuits are.

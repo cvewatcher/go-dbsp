@@ -11,7 +11,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/cvewatcher/go-dbsp/internal/oracle"
+	"github.com/rhizophora/go-dbsp/internal/oracle"
 )
 
 func main() {

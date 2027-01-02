@@ -1,7 +1,7 @@
 // Package main does not compile, on purpose: see case X1 in functional_test.go.
 package main
 
-import "github.com/cvewatcher/go-dbsp"
+import "github.com/rhizophora/go-dbsp"
 
 func main() {
 	c := dbsp.NewCircuit()

@@ -2,7 +2,7 @@
 
 Issues and pull requests are welcome.
 
-- If necessary, [open an issue](https://github.com/cvewatcher/go-dbsp/issues/new) first.
+- If necessary, [open an issue](https://github.com/rhizophora/go-dbsp/issues/new) first.
 - A pull request comes with its tests, and keeps the package on the standard library alone. Tests use [`testify`](https://github.com/stretchr/testify).
 - For a wrong result, the best report is the input that a fuzz function wrote under `internal/oracle/testdata/fuzz`, or the test case that ClusterFuzzLite attached to its run.
 
@@ -65,7 +65,7 @@ The cases run twice, the second time with `-args -workers 4`. The circuits are s
 
 The fuzz functions draw a circuit and its changes from bytes, and compare it with an evaluation from scratch that shares no code with the library. When one fails, Go writes the input under `internal/oracle/testdata/fuzz`. Keep this file: it is a test from now on.
 
-In CI, [ClusterFuzzLite](https://google.github.io/clusterfuzzlite/) runs the same functions, on each pull request and each night. It compiles `internal/oracle/fuzz_test.go` alone, with a `testing` package of its own: this file only holds the fuzz functions, and what they call returns errors. Their first inputs are written by `internal/oracle/corpus`. The corpus is kept in `cvewatcher/fuzzing`, for which the secret `PERSONAL_ACCESS_TOKEN` gives access.
+In CI, [ClusterFuzzLite](https://google.github.io/clusterfuzzlite/) runs the same functions, on each pull request and each night. It compiles `internal/oracle/fuzz_test.go` alone, with a `testing` package of its own: this file only holds the fuzz functions, and what they call returns errors. Their first inputs are written by `internal/oracle/corpus`. The corpus is kept in `rhizophora/fuzzing`, for which the secret `PERSONAL_ACCESS_TOKEN` gives access.
 
 | Function | What always holds |
 |---|---|

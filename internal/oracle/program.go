@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"maps"
 
-	"github.com/cvewatcher/go-dbsp"
+	"github.com/rhizophora/go-dbsp"
 )
 
 type fact struct{ A, B int }

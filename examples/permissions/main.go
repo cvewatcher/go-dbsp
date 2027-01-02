@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/cvewatcher/go-dbsp"
+	"github.com/rhizophora/go-dbsp"
 )
 
 // Member is a user or a group that belongs to a group.

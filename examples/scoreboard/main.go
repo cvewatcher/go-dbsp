@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/cvewatcher/go-dbsp"
+	"github.com/rhizophora/go-dbsp"
 )
 
 type Solve struct {

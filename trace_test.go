@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/cvewatcher/go-dbsp/internal/tuning"
+	"github.com/rhizophora/go-dbsp/internal/tuning"
 )
 
 type item struct{ key, value int }

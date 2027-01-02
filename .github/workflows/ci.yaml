@@ -86,7 +86,7 @@ jobs:
           go vet ./...
           mkdir -p bin "$GOCOVERDIR"
           go build -o bin/ ./campaign ./streams
-          go build -cover -covermode atomic -coverpkg github.com/cvewatcher/go-dbsp,./engine -o bin/ ./engine
+          go build -cover -covermode atomic -coverpkg github.com/rhizophora/go-dbsp,./engine -o bin/ ./engine
           bin/streams -draws 1
           bin/campaign -skip dbsp-rust,differential
         env:
@@ -118,7 +118,7 @@ jobs:
 
       - name: Merge the coverages
         run: |
-          go tool covdata textfmt -pkg github.com/cvewatcher/go-dbsp -i coverage/coverage-unit,coverage/coverage-functional -o cov.out
+          go tool covdata textfmt -pkg github.com/rhizophora/go-dbsp -i coverage/coverage-unit,coverage/coverage-functional -o cov.out
 
       - name: Upload coverage to Coveralls
         uses: shogo82148/actions-goveralls@548a2a7896df420c38df648845a5525a33f82585 # v1.11.5

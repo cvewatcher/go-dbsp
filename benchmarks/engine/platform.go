@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cvewatcher/go-dbsp"
+	"github.com/rhizophora/go-dbsp"
 )
 
 // What an attacker gets of a platform. A service s contains a library l, by itself

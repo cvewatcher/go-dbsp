@@ -6,7 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/cvewatcher/go-dbsp/internal/tuning"
+	"github.com/rhizophora/go-dbsp/internal/tuning"
 )
 
 // Workers sets how many goroutines a step may use at once, 1 by default. Results do not

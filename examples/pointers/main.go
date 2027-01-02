@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/cvewatcher/go-dbsp"
+	"github.com/rhizophora/go-dbsp"
 )
 
 // Line is a line of the program. Its kind is the relation that it is given to.

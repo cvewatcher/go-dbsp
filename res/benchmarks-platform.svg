@@ -4,7 +4,7 @@
 <rect x="310" y="10" width="11" height="11" fill="#e67f34"/><text x="326" y="20">B/op</text>
 <rect x="390" y="10" width="11" height="11" fill="#9a9da1"/><text x="406" y="20">allocs/op</text>
 <text x="480" y="20" fill="#666">share of the worst, log scale: shorter is better</text>
-<text x="220" y="82" text-anchor="end" font-weight="bold">cvewatcher/go-dbsp</text>
+<text x="220" y="82" text-anchor="end" font-weight="bold">rhizophora/go-dbsp</text>
 <text x="220" y="129" text-anchor="end" font-weight="normal">feldera/feldera</text>
 <text x="220" y="176" text-anchor="end" font-weight="normal">TimelyDataflow/differential-dataflow</text>
 <text x="220" y="223" text-anchor="end" font-weight="normal">from scratch</text>

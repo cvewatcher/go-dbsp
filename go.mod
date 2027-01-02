@@ -1,4 +1,4 @@
-module github.com/cvewatcher/go-dbsp
+module github.com/rhizophora/go-dbsp
 
 go 1.26.0
 
